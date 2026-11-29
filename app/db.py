@@ -57,9 +57,48 @@ def resolve_database_url(configured: str | None) -> str:
     return DEFAULT_DATABASE_URL
 
 
-DATABASE_URL = resolve_database_url(os.getenv("DATABASE_URL"))
+# The URL the operator asked for (before any fallback) and the URL in use.
+# Keeping both lets startup judge intent and report a blocked fallback without
+# ever printing either value.
+REQUESTED_DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
+DATABASE_URL = resolve_database_url(REQUESTED_DATABASE_URL)
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 IS_MEMORY_SQLITE = IS_SQLITE and ":memory:" in DATABASE_URL
+
+# True when an external database was configured but answered unreachable, so
+# the app had to start on the local SQLite fallback instead.
+DATABASE_FALLBACK_USED = (
+    bool(REQUESTED_DATABASE_URL)
+    and not REQUESTED_DATABASE_URL.startswith("sqlite")
+    and DATABASE_URL == DEFAULT_DATABASE_URL
+)
+
+
+def fallback_block_reason(allow_fallback: bool) -> str | None:
+    """Blocking startup message when fallback happened but is not permitted.
+
+    The text names no host, URL, or credential, so it is safe for any console.
+    """
+    if not DATABASE_FALLBACK_USED or allow_fallback:
+        return None
+    return (
+        "Database eksternal yang dikonfigurasi tidak dapat dihubungi dan "
+        "ALLOW_DATABASE_FALLBACK=0, jadi aplikasi menolak berjalan dengan "
+        "SQLite lokal yang kosong. Periksa koneksi database, atau set "
+        "ALLOW_DATABASE_FALLBACK=1 bila memang bermaksud memakai SQLite lokal."
+    )
+
+
+def fallback_warning() -> str | None:
+    """Warning when the local fallback is active and permitted, or None."""
+    if not DATABASE_FALLBACK_USED:
+        return None
+    return (
+        "Database eksternal yang dikonfigurasi tidak terjangkau; aplikasi "
+        "memakai SQLite lokal. Set ALLOW_DATABASE_FALLBACK=0 bila ini tidak "
+        "diinginkan agar aplikasi gagal start."
+    )
+
 
 connect_args = {"check_same_thread": False} if IS_SQLITE else {}
 engine = create_engine(

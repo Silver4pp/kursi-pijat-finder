@@ -40,6 +40,10 @@ def seed_database(db: Session) -> None:
     are always created. Accounts, demo venues, and the ratings that depend on
     them are opt-in (ALLOW_DEMO_ACCOUNTS=1) so a deployment can never inherit
     known demo records just because APP_ENV was left unset.
+
+    The empty-database guard keys off the reference data, so a database first
+    seeded with demo off stays demo-free even if the flag is turned on later;
+    reset the database to seed demo content.
     """
     if (
         db.scalar(select(models.BodyArea)) is not None

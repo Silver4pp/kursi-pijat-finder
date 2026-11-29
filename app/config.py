@@ -24,6 +24,11 @@ IS_PRODUCTION = APP_ENV == "production"
 # explicitly enabled, never because a deployment forgot to set APP_ENV.
 ALLOW_DEMO_ACCOUNTS = _env_bool("ALLOW_DEMO_ACCOUNTS")
 
+# When an external DATABASE_URL cannot be reached, the app can start on a local
+# SQLite file instead. Production defaults to failing fast: an empty local
+# database would otherwise look like a healthy deployment with lost data.
+ALLOW_DATABASE_FALLBACK = _env_bool("ALLOW_DATABASE_FALLBACK", not IS_PRODUCTION)
+
 # Set COOKIE_SECURE=1 in production so session cookies are only sent over HTTPS.
 # Defaults to off because local development and the test client run over HTTP.
 COOKIE_SECURE = _env_bool("COOKIE_SECURE")
@@ -62,9 +67,10 @@ def validate_runtime_config(database_url: str | None = None) -> list[str]:
     """Return blocking configuration problems. An empty list means safe to start.
 
     Called once at startup so a misconfigured deployment fails loudly instead of
-    running with insecure defaults. ``database_url`` is the URL the app will
-    actually use (after the unreachable-database fallback); when omitted, the
-    raw environment is read instead.
+    running with insecure defaults. ``database_url`` is the URL the operator
+    requested (before any unreachable-database fallback), so the checks judge
+    intent rather than the SQLite file a failed connection may have fallen back
+    to; when omitted, the raw environment is read instead.
     """
     problems: list[str] = []
 

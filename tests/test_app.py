@@ -1349,6 +1349,83 @@ def test_static_asset_access_log_lines_are_dropped_but_real_requests_kept():
     assert flt.filter(record(api_line)) is True
 
 
+def test_database_fallback_guard_blocks_or_announces_without_details(monkeypatch):
+    from app import db as app_db
+
+    monkeypatch.setattr(app_db, "DATABASE_FALLBACK_USED", True)
+
+    # Fallback not permitted: a blocking message with no host, URL, or cred.
+    blocked = app_db.fallback_block_reason(False)
+    assert blocked is not None
+    assert "://" not in blocked and "@" not in blocked
+    # Fallback permitted: a warning, again without connection details.
+    assert app_db.fallback_block_reason(True) is None
+    notice = app_db.fallback_warning()
+    assert notice is not None
+    assert "://" not in notice and "@" not in notice
+
+    # No fallback (normal startup): neither message.
+    monkeypatch.setattr(app_db, "DATABASE_FALLBACK_USED", False)
+    assert app_db.fallback_block_reason(False) is None
+    assert app_db.fallback_warning() is None
+
+
+def test_startup_fails_when_the_database_fallback_is_blocked(monkeypatch):
+    from app import db as app_db
+
+    monkeypatch.setattr(app_db, "DATABASE_FALLBACK_USED", True)
+    monkeypatch.setattr(config, "ALLOW_DATABASE_FALLBACK", False)
+    with pytest.raises(RuntimeError, match="ALLOW_DATABASE_FALLBACK"), TestClient(app):
+        pass
+
+
+def test_runtime_config_judges_the_requested_database_url(monkeypatch):
+    # After a fallback the active URL is SQLite, but the operator's intent was
+    # an external database: the APP_ENV guard must still see the request.
+    monkeypatch.setattr(config, "IS_PRODUCTION", False)
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///data/app.db")
+    problems = config.validate_runtime_config("postgresql://example.invalid/app")
+    assert any("APP_ENV" in problem for problem in problems)
+    # A plain SQLite request on its own must not trigger the guard.
+    assert not any(
+        "APP_ENV" in problem for problem in config.validate_runtime_config("sqlite:///data/app.db")
+    )
+
+
+def test_demo_content_is_never_seeded_after_an_off_run(tmp_path, monkeypatch):
+    """Documented behavior: a database first seeded with demo off stays demo-free.
+
+    The empty-database guard keys off the reference data, so turning
+    ALLOW_DEMO_ACCOUNTS on later never adds demo records to a live database.
+    """
+    from sqlalchemy import create_engine, func
+    from sqlalchemy.orm import Session
+
+    from app import config as app_config
+    from app.db import Base
+    from app.seed import seed_database
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'seed-off-then-on.db'}")
+    Base.metadata.create_all(bind=engine)
+    try:
+        monkeypatch.setattr(app_config, "ALLOW_DEMO_ACCOUNTS", False)
+        with Session(engine) as db:
+            seed_database(db)
+        monkeypatch.setattr(app_config, "ALLOW_DEMO_ACCOUNTS", True)
+        with Session(engine) as db:
+            seed_database(db)
+            venues = db.scalar(select(func.count()).select_from(models.Venue))
+            users = db.scalar(select(func.count()).select_from(models.User))
+            assert venues == 0
+            assert users == 0
+            # Reference data stays complete either way.
+            areas = db.scalar(select(func.count()).select_from(models.BodyArea))
+            assert areas > 0
+    finally:
+        engine.dispose()
+
+
 def test_upload_path_rejects_unsafe_names():
     from fastapi import HTTPException
 

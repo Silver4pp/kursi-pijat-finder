@@ -63,11 +63,11 @@ Sebagai alternatif, `app/main.py` juga bisa dijalankan langsung dengan Python da
 & "$venv\Scripts\python.exe" .\app\main.py
 ```
 
-Cara langsung menjalankan server tanpa `--reload`. Alamat dan portnya dibaca dari `HOST` dan `PORT` (bawaan `127.0.0.1:8001`), jadi `PORT=8002` cukup diatur sebagai variabel lingkungan tanpa menyunting kode. Buka `http://127.0.0.1:8001`. Database dan data contoh dibuat otomatis saat aplikasi pertama kali dijalankan.
+Cara langsung menjalankan server tanpa `--reload`. Alamat dan portnya dibaca dari `HOST` dan `PORT` (bawaan `127.0.0.1:8001`), jadi `PORT=8002` cukup diatur sebagai variabel lingkungan tanpa menyunting kode. Buka `http://127.0.0.1:8001`. Database, data referensi, dan — bila `ALLOW_DEMO_ACCOUNTS=1` — data contoh dibuat otomatis saat aplikasi pertama kali dijalankan.
 
 ## Akun lokal
 
-Akun berikut hanya dibuat bila `ALLOW_DEMO_ACCOUNTS=1` diatur saat database pertama kali diisi. Tanpa flag itu aplikasi tetap menyediakan data contoh, tetapi tidak membuat akun apa pun — jadi penyebaran produksi tidak mewarisi kata sandi yang sudah diketahui umum. Akun ini hanya untuk pengujian di komputer sendiri:
+Akun berikut hanya dibuat bila `ALLOW_DEMO_ACCOUNTS=1` diatur saat database pertama kali diisi. Tanpa flag itu aplikasi tidak membuat akun maupun data contoh apa pun — hanya data referensi (area tubuh dan grup akses) — jadi penyebaran produksi tidak mewarisi kata sandi yang sudah diketahui umum. Flag ini hanya berlaku pada database yang masih kosong: mengaktifkannya setelah database pernah berjalan tidak menambahkan apa pun; hapus `data/app.db` untuk memulai ulang. Akun ini hanya untuk pengujian di komputer sendiri:
 
 | Peran | Email | Kata sandi |
 |---|---|---|
@@ -81,7 +81,7 @@ Rating juga dapat diberikan tanpa akun. Token anonim disimpan di browser; mengha
 
 Database berada di `data/app.db` dan foto tersimpan di `data/uploads/`. Keduanya tidak disertakan dalam repositori. Untuk mengulang data contoh, hentikan aplikasi lalu hapus `data/app.db`. Data yang sudah ditambahkan akan ikut terhapus.
 
-Lokasi database dapat diatur melalui variabel lingkungan `DATABASE_URL`, dan folder unggahan melalui `UPLOAD_DIR`. Path SQLite relatif dihitung dari direktori tempat perintah dijalankan. Jika variabel tidak diatur, lokasi database mengikuti folder proyek. Bila `DATABASE_URL` diisi tetapi servernya tidak dapat dihubungi, aplikasi kembali diam-diam ke SQLite lokal; nilai konfigurasinya tidak pernah dicetak ke konsol atau log.
+Lokasi database dapat diatur melalui variabel lingkungan `DATABASE_URL`, dan folder unggahan melalui `UPLOAD_DIR`. Path SQLite relatif dihitung dari direktori tempat perintah dijalankan. Jika variabel tidak diatur, lokasi database mengikuti folder proyek. Bila `DATABASE_URL` diisi tetapi servernya tidak dapat dihubungi, aplikasi kembali ke SQLite lokal dan mencatat satu peringatan yang tidak memuat host, URL, maupun kredensial. Di produksi aplikasi justru menolak menyala kecuali `ALLOW_DATABASE_FALLBACK=1` diatur secara eksplisit; nilai konfigurasinya tidak pernah dicetak ke konsol atau log.
 
 SQLite dijalankan dengan `journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, dan `synchronous=NORMAL`. WAL membuat pembaca tidak tertahan penulis, `busy_timeout` mengubah error "database is locked" menjadi penantian singkat, dan `foreign_keys` membuat referensi antartabel benar-benar ditegakkan.
 
@@ -95,6 +95,7 @@ Variabel lingkungan yang dikenali aplikasi:
 |---|---|---|
 | `APP_ENV` | `development` | Set `production` untuk mengaktifkan pengaman produksi |
 | `ALLOW_DEMO_ACCOUNTS` | `0` | Set `1` untuk membuat akun contoh dengan kata sandi yang diketahui |
+| `ALLOW_DATABASE_FALLBACK` | `1` di non-produksi, `0` di produksi | Izinkan memakai SQLite lokal bila `DATABASE_URL` tidak terjangkau |
 | `DATABASE_URL` | `sqlite:///data/app.db` | Lokasi database; boleh SQLite atau PostgreSQL/Supabase (lihat catatan di bawah) |
 | `UPLOAD_DIR` | `data/uploads` | Folder penyimpanan foto unggahan |
 | `COOKIE_SECURE` | `0` | Wajib `1` di produksi agar cookie hanya dikirim lewat HTTPS |
@@ -115,7 +116,7 @@ Tabel di atas adalah daftar lengkap variabel yang dikenali aplikasi. Ekspor vari
 
 Pembatas laju disimpan di memori proses; jalankan satu proses Uvicorn atau pasang penyimpanan bersama bila menjalankan banyak worker. Log akses Uvicorn menyaring permintaan aset di `/static/*` supaya konsol hanya menampilkan permintaan halaman dan API. Sesi login kedaluwarsa dan subjek anonim yang tidak aktif lebih dari setahun dibersihkan otomatis saat aplikasi dimulai, begitu juga foto usulan yang melewati `STAGED_PHOTO_TTL_DAYS`.
 
-Saat `APP_ENV=production`, aplikasi **menolak menyala** bila `COOKIE_SECURE` tidak `1`, `DATABASE_URL` kosong, `RATE_LIMIT_ENABLED=0`, atau `ALLOW_DEMO_ACCOUNTS=1`. `DATABASE_URL` yang menunjuk ke database non-SQLite juga dianggap kesalahan bila `APP_ENV` tidak diset sama sekali, karena itu pertanda deploy sungguhan yang lupa mendeklarasikan mode-nya. `APP_ENV` yang diset secara eksplisit (`development` atau `production`) diperbolehkan memakai database eksternal seperti Supabase.
+Saat `APP_ENV=production`, aplikasi **menolak menyala** bila `COOKIE_SECURE` tidak `1`, `DATABASE_URL` kosong, `RATE_LIMIT_ENABLED=0`, atau `ALLOW_DEMO_ACCOUNTS=1`. `DATABASE_URL` yang menunjuk ke database non-SQLite juga dianggap kesalahan bila `APP_ENV` tidak diset sama sekali, karena itu pertanda deploy sungguhan yang lupa mendeklarasikan mode-nya. `APP_ENV` yang diset secara eksplisit (`development` atau `production`) diperbolehkan memakai database eksternal seperti Supabase. Di produksi, `DATABASE_URL` yang tidak terjangkau juga menggagalkan start kecuali `ALLOW_DATABASE_FALLBACK=1` — aplikasi menolak menyajikan database lokal yang kosong seolah-olah data produksi ada di sana.
 
 ## Pendaftaran dan kata sandi
 

@@ -12,7 +12,16 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from . import config, models, services  # noqa: F401  (kept so `python app/main.py` warms up imports)
-from .db import DATABASE_URL, Base, SessionLocal, engine, ensure_data_dirs, run_migrations
+from .db import (
+    REQUESTED_DATABASE_URL,
+    Base,
+    SessionLocal,
+    engine,
+    ensure_data_dirs,
+    fallback_block_reason,
+    fallback_warning,
+    run_migrations,
+)
 from .routes import admin, auth, internal, public, ratings
 from .seed import seed_database
 
@@ -63,10 +72,21 @@ def _install_static_access_filter() -> None:
 async def lifespan(_app: FastAPI):
     # Validate first: an invalid LOG_LEVEL would otherwise crash inside basicConfig
     # before the guard could report it in a readable list.
-    problems = config.validate_runtime_config(DATABASE_URL)
+    # Validate the URL the operator asked for, not the resolved one: after a
+    # fallback the active URL is SQLite, which would hide the real intent.
+    problems = config.validate_runtime_config(REQUESTED_DATABASE_URL)
     if problems:
         raise RuntimeError("Konfigurasi tidak valid:\n- " + "\n- ".join(problems))
     configure_logging()
+
+    # Decide on the fallback before touching the database. In production the
+    # default is to fail loudly instead of serving an empty local file.
+    block_reason = fallback_block_reason(config.ALLOW_DATABASE_FALLBACK)
+    if block_reason:
+        raise RuntimeError(block_reason)
+    notice = fallback_warning()
+    if notice:
+        logger.warning(notice)
 
     ensure_data_dirs()
     Base.metadata.create_all(bind=engine)
