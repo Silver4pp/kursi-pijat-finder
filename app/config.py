@@ -110,13 +110,22 @@ def validate_runtime_config(database_url: str | None = None) -> list[str]:
             )
 
     # A non-SQLite database strongly implies a real deployment. Refuse to run it
-    # with development defaults unless production mode is declared explicitly.
+    # while APP_ENV was never set explicitly: the production guardrails above
+    # would then never be declared. APP_ENV explicitly set (development, test,
+    # or production) is a deliberate choice, so an external database such as
+    # Supabase may be used with it in any of those modes.
     if database_url is None:
         database_url = (os.getenv("DATABASE_URL") or "").strip()
-    if not IS_PRODUCTION and database_url and not database_url.startswith("sqlite"):
+    if (
+        not IS_PRODUCTION
+        and database_url
+        and not database_url.startswith("sqlite")
+        and not (os.getenv("APP_ENV") or "").strip()
+    ):
         problems.append(
-            "APP_ENV is not 'production' but DATABASE_URL is not SQLite. "
-            "Set APP_ENV=production so the production guardrails apply."
+            "DATABASE_URL is not SQLite but APP_ENV is not set. "
+            "Set APP_ENV=production for a deployment, or APP_ENV=development "
+            "to use an external database locally."
         )
 
     return problems

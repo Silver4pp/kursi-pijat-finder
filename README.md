@@ -95,7 +95,7 @@ Variabel lingkungan yang dikenali aplikasi:
 |---|---|---|
 | `APP_ENV` | `development` | Set `production` untuk mengaktifkan pengaman produksi |
 | `ALLOW_DEMO_ACCOUNTS` | `0` | Set `1` untuk membuat akun contoh dengan kata sandi yang diketahui |
-| `DATABASE_URL` | `sqlite:///data/app.db` | Lokasi database |
+| `DATABASE_URL` | `sqlite:///data/app.db` | Lokasi database; boleh SQLite atau PostgreSQL/Supabase (lihat catatan di bawah) |
 | `UPLOAD_DIR` | `data/uploads` | Folder penyimpanan foto unggahan |
 | `COOKIE_SECURE` | `0` | Wajib `1` di produksi agar cookie hanya dikirim lewat HTTPS |
 | `COOKIE_SAMESITE` | `lax` | Kebijakan SameSite cookie (`lax`, `strict`, `none`) |
@@ -111,11 +111,11 @@ Variabel lingkungan yang dikenali aplikasi:
 | `HOST` | `127.0.0.1` | Alamat ikat saat dijalankan lewat `python app/main.py` |
 | `PORT` | `8001` | Port ikat saat dijalankan lewat `python app/main.py` |
 
-Daftar lengkap beserta nilainya ada di [`.env.example`](.env.example). Salin berkas itu menjadi `.env` dan sesuaikan; `.env` sudah diabaikan oleh `.gitignore`. Aplikasi tidak memuat berkas `.env` sendiri, jadi ekspor variabelnya di shell atau di environment layanan.
+Tabel di atas adalah daftar lengkap variabel yang dikenali aplikasi. Ekspor variabelnya di shell atau di environment layanan; berkas `.env` diabaikan oleh `.gitignore` dan aplikasi tidak memuatnya sendiri.
 
 Pembatas laju disimpan di memori proses; jalankan satu proses Uvicorn atau pasang penyimpanan bersama bila menjalankan banyak worker. Sesi login kedaluwarsa dan subjek anonim yang tidak aktif lebih dari setahun dibersihkan otomatis saat aplikasi dimulai, begitu juga foto usulan yang melewati `STAGED_PHOTO_TTL_DAYS`.
 
-Saat `APP_ENV=production`, aplikasi **menolak menyala** bila `COOKIE_SECURE` tidak `1`, `DATABASE_URL` kosong, `RATE_LIMIT_ENABLED=0`, atau `ALLOW_DEMO_ACCOUNTS=1`. `APP_ENV` yang tidak diset sementara `DATABASE_URL` menunjuk ke database non-SQLite juga dianggap kesalahan, karena itu pertanda deploy sungguhan yang berjalan dengan bawaan pengembangan.
+Saat `APP_ENV=production`, aplikasi **menolak menyala** bila `COOKIE_SECURE` tidak `1`, `DATABASE_URL` kosong, `RATE_LIMIT_ENABLED=0`, atau `ALLOW_DEMO_ACCOUNTS=1`. `DATABASE_URL` yang menunjuk ke database non-SQLite juga dianggap kesalahan bila `APP_ENV` tidak diset sama sekali, karena itu pertanda deploy sungguhan yang lupa mendeklarasikan mode-nya. `APP_ENV` yang diset secara eksplisit (`development` atau `production`) diperbolehkan memakai database eksternal seperti Supabase.
 
 ## Pendaftaran dan kata sandi
 

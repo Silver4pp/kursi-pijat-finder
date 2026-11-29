@@ -1306,6 +1306,25 @@ def test_runtime_config_rejects_sameSite_none_without_secure_cookie(monkeypatch)
     )
 
 
+def test_runtime_config_rejects_external_database_without_explicit_app_env(monkeypatch):
+    # APP_ENV never declared + a real database = a deploy that forgot to declare
+    # its environment, so the production guardrails would never apply.
+    monkeypatch.setattr(config, "IS_PRODUCTION", False)
+    monkeypatch.delenv("APP_ENV", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/app")
+    problems = config.validate_runtime_config()
+    assert any("APP_ENV" in problem for problem in problems)
+
+
+def test_runtime_config_allows_external_database_with_explicit_app_env(monkeypatch):
+    # APP_ENV set on purpose (development or production) makes an external
+    # database such as Supabase an intentional choice, not a defaulted deploy.
+    monkeypatch.setattr(config, "IS_PRODUCTION", False)
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://example.invalid/app")
+    assert config.validate_runtime_config() == []
+
+
 def test_upload_path_rejects_unsafe_names():
     from fastapi import HTTPException
 
@@ -1362,12 +1381,14 @@ def test_database_url_flows(tmp_path, monkeypatch):
     assert app_db.resolve_database_url(None) == app_db.DEFAULT_DATABASE_URL
     assert app_db.resolve_database_url("   ") == app_db.DEFAULT_DATABASE_URL
 
-    # Flow 2: set and reachable -> the configured database is used as-is.
+    # Flow 2: set and reachable -> the configured database is used as-is,
+    # with Supabase's plain postgresql:// scheme mapped to psycopg 3.
     local = f"sqlite:///{tmp_path / 'configured.db'}"
     assert app_db.resolve_database_url(local) == local
     monkeypatch.setattr(app_db, "_database_reachable", lambda url: True)
     external = "postgresql://app:secret@127.0.0.1:5432/app"
-    assert app_db.resolve_database_url(external) == external
+    normalized = "postgresql+psycopg://app:secret@127.0.0.1:5432/app"
+    assert app_db.resolve_database_url(external) == normalized
 
 
 def test_unreachable_database_falls_back_without_leaking_the_url(capsys):

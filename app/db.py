@@ -48,6 +48,10 @@ def resolve_database_url(configured: str | None) -> str:
     configured = (configured or "").strip()
     if not configured:
         return DEFAULT_DATABASE_URL
+    # Supabase hands out plain postgresql:// URLs, but SQLAlchemy only maps
+    # that scheme to psycopg2; point it at the installed psycopg 3 driver.
+    if configured.startswith("postgresql://"):
+        configured = "postgresql+psycopg://" + configured.removeprefix("postgresql://")
     if _database_reachable(configured):
         return configured
     return DEFAULT_DATABASE_URL
