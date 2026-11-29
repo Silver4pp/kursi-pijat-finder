@@ -1325,6 +1325,30 @@ def test_runtime_config_allows_external_database_with_explicit_app_env(monkeypat
     assert config.validate_runtime_config() == []
 
 
+def test_static_asset_access_log_lines_are_dropped_but_real_requests_kept():
+    import logging
+
+    from app.main import _install_static_access_filter, _StaticAssetLogFilter
+
+    _install_static_access_filter()
+    access_logger = logging.getLogger("uvicorn.access")
+    assert any(isinstance(f, _StaticAssetLogFilter) for f in access_logger.filters)
+    # Installing twice must not stack duplicate filters.
+    _install_static_access_filter()
+    assert sum(isinstance(f, _StaticAssetLogFilter) for f in access_logger.filters) == 1
+
+    def record(message: str) -> logging.LogRecord:
+        return logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, message, (), None)
+
+    flt = _StaticAssetLogFilter()
+    static_line = '127.0.0.1:54765 - "GET /static/js/app.js?v=1 HTTP/1.1" 304 Not Modified'
+    page_line = '127.0.0.1:54765 - "GET /peta?lokasi=jakarta HTTP/1.1" 200 OK'
+    api_line = '127.0.0.1:54765 - "GET /api/v1/suggest?q=pijat HTTP/1.1" 200 OK'
+    assert flt.filter(record(static_line)) is False
+    assert flt.filter(record(page_line)) is True
+    assert flt.filter(record(api_line)) is True
+
+
 def test_upload_path_rejects_unsafe_names():
     from fastapi import HTTPException
 

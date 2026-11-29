@@ -31,12 +31,32 @@ def configure_logging() -> None:
     app is dropped (root defaults to WARNING) and logger.exception() prints a bare
     traceback with no timestamp or level.
     """
+    _install_static_access_filter()
     if logging.getLogger().handlers:
         return  # A server (gunicorn, a test runner) already owns logging.
     logging.basicConfig(
         level=config.LOG_LEVEL,
         format="%(asctime)s %(levelname)-8s %(name)s %(message)s",
     )
+
+
+class _StaticAssetLogFilter(logging.Filter):
+    """Drop uvicorn access-log lines for /static/* assets.
+
+    One page load requests ~24 static files, and printing an INFO line for each
+    buries the application's own events. Page, API, and admin requests are
+    unaffected; the filter lives on the uvicorn.access logger, not the root.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/static/" not in record.getMessage()
+
+
+def _install_static_access_filter() -> None:
+    # Idempotent because lifespan runs once per worker but tests may re-enter.
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _StaticAssetLogFilter) for f in access_logger.filters):
+        access_logger.addFilter(_StaticAssetLogFilter())
 
 
 @asynccontextmanager

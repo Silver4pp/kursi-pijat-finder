@@ -113,7 +113,7 @@ Variabel lingkungan yang dikenali aplikasi:
 
 Tabel di atas adalah daftar lengkap variabel yang dikenali aplikasi. Ekspor variabelnya di shell atau di environment layanan; berkas `.env` diabaikan oleh `.gitignore` dan aplikasi tidak memuatnya sendiri.
 
-Pembatas laju disimpan di memori proses; jalankan satu proses Uvicorn atau pasang penyimpanan bersama bila menjalankan banyak worker. Sesi login kedaluwarsa dan subjek anonim yang tidak aktif lebih dari setahun dibersihkan otomatis saat aplikasi dimulai, begitu juga foto usulan yang melewati `STAGED_PHOTO_TTL_DAYS`.
+Pembatas laju disimpan di memori proses; jalankan satu proses Uvicorn atau pasang penyimpanan bersama bila menjalankan banyak worker. Log akses Uvicorn menyaring permintaan aset di `/static/*` supaya konsol hanya menampilkan permintaan halaman dan API. Sesi login kedaluwarsa dan subjek anonim yang tidak aktif lebih dari setahun dibersihkan otomatis saat aplikasi dimulai, begitu juga foto usulan yang melewati `STAGED_PHOTO_TTL_DAYS`.
 
 Saat `APP_ENV=production`, aplikasi **menolak menyala** bila `COOKIE_SECURE` tidak `1`, `DATABASE_URL` kosong, `RATE_LIMIT_ENABLED=0`, atau `ALLOW_DEMO_ACCOUNTS=1`. `DATABASE_URL` yang menunjuk ke database non-SQLite juga dianggap kesalahan bila `APP_ENV` tidak diset sama sekali, karena itu pertanda deploy sungguhan yang lupa mendeklarasikan mode-nya. `APP_ENV` yang diset secara eksplisit (`development` atau `production`) diperbolehkan memakai database eksternal seperti Supabase.
 
