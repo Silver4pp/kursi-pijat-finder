@@ -81,7 +81,7 @@ Rating juga dapat diberikan tanpa akun. Token anonim disimpan di browser; mengha
 
 Database berada di `data/app.db` dan foto tersimpan di `data/uploads/`. Keduanya tidak disertakan dalam repositori. Untuk mengulang data contoh, hentikan aplikasi lalu hapus `data/app.db`. Data yang sudah ditambahkan akan ikut terhapus.
 
-Lokasi database dapat diatur melalui variabel lingkungan `DATABASE_URL`, dan folder unggahan melalui `UPLOAD_DIR`. Path SQLite relatif dihitung dari direktori tempat perintah dijalankan. Jika variabel tidak diatur, lokasi database mengikuti folder proyek.
+Lokasi database dapat diatur melalui variabel lingkungan `DATABASE_URL`, dan folder unggahan melalui `UPLOAD_DIR`. Path SQLite relatif dihitung dari direktori tempat perintah dijalankan. Jika variabel tidak diatur, lokasi database mengikuti folder proyek. Bila `DATABASE_URL` diisi tetapi servernya tidak dapat dihubungi, aplikasi kembali diam-diam ke SQLite lokal; nilai konfigurasinya tidak pernah dicetak ke konsol atau log.
 
 SQLite dijalankan dengan `journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, dan `synchronous=NORMAL`. WAL membuat pembaca tidak tertahan penulis, `busy_timeout` mengubah error "database is locked" menjadi penantian singkat, dan `foreign_keys` membuat referensi antartabel benar-benar ditegakkan.
 

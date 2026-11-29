@@ -6,6 +6,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.datastructures import UploadFile
 
 from .. import models
 from ..db import get_db
@@ -186,8 +187,10 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
     }
     photo_upload = form.get("photo")
     staged_name = None
-    if hasattr(photo_upload, "filename") and photo_upload.filename:
-        staged_name = save_staged_photo(photo_upload)  # type: ignore[arg-type]
+    # form.get() returns starlette's UploadFile (the base of fastapi.UploadFile),
+    # so isinstance() must target that class to match.
+    if isinstance(photo_upload, UploadFile) and photo_upload.filename:
+        staged_name = save_staged_photo(photo_upload)
         payload["photo"]["original_name"] = photo_upload.filename
 
     change_request = models.ChangeRequest(

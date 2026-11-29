@@ -1353,3 +1353,82 @@ def test_stale_staged_photos_are_purged():
         assert services.purge_stale_staged_photos(db, 30) == 1
         assert db.get(models.ChangeRequest, item_id).staged_photo_name is None
     assert not (UPLOAD_DIR / ("staged-" + "b" * 32 + ".jpg")).exists()
+
+
+def test_database_url_flows(tmp_path, monkeypatch):
+    from app import db as app_db
+
+    # Flow 1: unset -> local dummy SQLite.
+    assert app_db.resolve_database_url(None) == app_db.DEFAULT_DATABASE_URL
+    assert app_db.resolve_database_url("   ") == app_db.DEFAULT_DATABASE_URL
+
+    # Flow 2: set and reachable -> the configured database is used as-is.
+    local = f"sqlite:///{tmp_path / 'configured.db'}"
+    assert app_db.resolve_database_url(local) == local
+    monkeypatch.setattr(app_db, "_database_reachable", lambda url: True)
+    external = "postgresql://app:secret@127.0.0.1:5432/app"
+    assert app_db.resolve_database_url(external) == external
+
+
+def test_unreachable_database_falls_back_without_leaking_the_url(capsys):
+    from app import db as app_db
+
+    # A real probe failure must stay silent: no URL or credential in output.
+    unreachable = "postgresql://app:secret@127.0.0.1:9/app"
+    assert app_db.resolve_database_url(unreachable) == app_db.DEFAULT_DATABASE_URL
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+
+def test_seed_reference_data_is_created_without_demo_content(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, func
+    from sqlalchemy.orm import Session
+
+    from app import config as app_config
+    from app.db import Base
+    from app.seed import ACCESS_GROUPS, BODY_AREAS, seed_database
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'seed-off.db'}")
+    Base.metadata.create_all(bind=engine)
+    try:
+        monkeypatch.setattr(app_config, "ALLOW_DEMO_ACCOUNTS", False)
+        with Session(engine) as db:
+            seed_database(db)
+            areas = db.scalar(select(func.count()).select_from(models.BodyArea))
+            groups = db.scalar(select(func.count()).select_from(models.AccessGroup))
+            assert areas == len(BODY_AREAS)
+            assert groups == len(ACCESS_GROUPS)
+            venues = db.scalar(select(func.count()).select_from(models.Venue))
+            users = db.scalar(select(func.count()).select_from(models.User))
+            assert venues == 0
+            assert users == 0
+        # A second run must not duplicate the reference data.
+        with Session(engine) as db:
+            seed_database(db)
+            areas = db.scalar(select(func.count()).select_from(models.BodyArea))
+            assert areas == len(BODY_AREAS)
+    finally:
+        engine.dispose()
+
+
+def test_seed_demo_content_requires_opt_in(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, func
+    from sqlalchemy.orm import Session
+
+    from app import config as app_config
+    from app.db import Base
+    from app.seed import seed_database
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'seed-on.db'}")
+    Base.metadata.create_all(bind=engine)
+    try:
+        monkeypatch.setattr(app_config, "ALLOW_DEMO_ACCOUNTS", True)
+        with Session(engine) as db:
+            seed_database(db)
+            venues = db.scalar(select(func.count()).select_from(models.Venue))
+            assert venues > 0
+            admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+            assert admin is not None
+    finally:
+        engine.dispose()

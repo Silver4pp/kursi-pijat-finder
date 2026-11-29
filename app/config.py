@@ -58,11 +58,13 @@ _VALID_SAMESITE = {"lax", "strict", "none"}
 _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 
-def validate_runtime_config() -> list[str]:
+def validate_runtime_config(database_url: str | None = None) -> list[str]:
     """Return blocking configuration problems. An empty list means safe to start.
 
     Called once at startup so a misconfigured deployment fails loudly instead of
-    running with insecure defaults.
+    running with insecure defaults. ``database_url`` is the URL the app will
+    actually use (after the unreachable-database fallback); when omitted, the
+    raw environment is read instead.
     """
     problems: list[str] = []
 
@@ -109,7 +111,8 @@ def validate_runtime_config() -> list[str]:
 
     # A non-SQLite database strongly implies a real deployment. Refuse to run it
     # with development defaults unless production mode is declared explicitly.
-    database_url = (os.getenv("DATABASE_URL") or "").strip()
+    if database_url is None:
+        database_url = (os.getenv("DATABASE_URL") or "").strip()
     if not IS_PRODUCTION and database_url and not database_url.startswith("sqlite"):
         problems.append(
             "APP_ENV is not 'production' but DATABASE_URL is not SQLite. "

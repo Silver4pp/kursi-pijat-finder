@@ -4,6 +4,7 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.pool import NullPool
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
@@ -12,7 +13,47 @@ DATA_DIR = BASE_DIR / "data"
 # app runs from a read-only checkout or in a container with a mounted volume.
 UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR") or (DATA_DIR / "uploads")).resolve()
 
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{DATA_DIR / 'app.db'}")
+DEFAULT_DATABASE_URL = f"sqlite:///{DATA_DIR / 'app.db'}"
+
+
+def _database_reachable(url: str) -> bool:
+    """True when a configured database answers a trivial query.
+
+    SQLite is the local fallback itself, so it is always considered reachable;
+    only an external server (PostgreSQL/Supabase) needs probing. Failures stay
+    silent: the configured URL and its credentials must never reach stdout,
+    logs, or exception messages.
+    """
+    if url.startswith("sqlite"):
+        return True
+    probe = None
+    try:
+        probe = create_engine(url, connect_args={"connect_timeout": 5}, poolclass=NullPool)
+        with probe.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False
+    finally:
+        if probe is not None:
+            probe.dispose()
+
+
+def resolve_database_url(configured: str | None) -> str:
+    """Pick the database using the two configured flows.
+
+    Flow 1: DATABASE_URL unset or unreachable -> local SQLite dummy.
+    Flow 2: DATABASE_URL set and reachable -> that database.
+    """
+    configured = (configured or "").strip()
+    if not configured:
+        return DEFAULT_DATABASE_URL
+    if _database_reachable(configured):
+        return configured
+    return DEFAULT_DATABASE_URL
+
+
+DATABASE_URL = resolve_database_url(os.getenv("DATABASE_URL"))
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 IS_MEMORY_SQLITE = IS_SQLITE and ":memory:" in DATABASE_URL
 

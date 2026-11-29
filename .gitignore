@@ -15,7 +15,7 @@ venv/
 env/
 .env
 .env.*
-!.env.example
+.env.example
 
 # Local databases and uploaded files
 data/

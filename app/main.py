@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from . import config, models, services  # noqa: F401  (kept so `python app/main.py` warms up imports)
-from .db import Base, SessionLocal, engine, ensure_data_dirs, run_migrations
+from .db import DATABASE_URL, Base, SessionLocal, engine, ensure_data_dirs, run_migrations
 from .routes import admin, auth, internal, public, ratings
 from .seed import seed_database
 
@@ -43,7 +43,7 @@ def configure_logging() -> None:
 async def lifespan(_app: FastAPI):
     # Validate first: an invalid LOG_LEVEL would otherwise crash inside basicConfig
     # before the guard could report it in a readable list.
-    problems = config.validate_runtime_config()
+    problems = config.validate_runtime_config(DATABASE_URL)
     if problems:
         raise RuntimeError("Konfigurasi tidak valid:\n- " + "\n- ".join(problems))
     configure_logging()

@@ -679,9 +679,8 @@ def filter_spots(db: Session, params: dict) -> SearchResult:
             continue
         if min_qty is not None:
             known = [p.quantity for p in matching_placements if p.quantity is not None]
-            if known and sum(known) >= min_qty or not known and include_unknown_qty:
-                pass
-            else:
+            enough = (bool(known) and sum(known) >= min_qty) or (not known and include_unknown_qty)
+            if not enough:
                 if not known:
                     hidden_unknown_qty += 1
                 continue
