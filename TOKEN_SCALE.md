@@ -67,8 +67,8 @@ Diverifikasi setelah migrasi: tidak ada *horizontal overflow* di 360, 390, 480, 
 
 ## Yang sengaja tidak diubah
 
-- **Spacing** — `--space-1` sampai `--space-8` sudah 8 langkah dan konsisten dipakai.
-  Satu-satunya yang mati adalah `--space-7`; hapus saat berikutnya menyentuh berkas itu.
+- **Spacing** — `--space-1` sampai `--space-6` dan `--space-8` (7 langkah)
+  konsisten dipakai. `--space-7` yang mati sudah dihapus.
 - **Radius** — `--r-xs` sampai `--r-2xl` dan `--r-pill` sudah 7 langkah bersih
   (6, 8, 12, 16, 22, 28, 999). `--r-brand-mark` (11 px) dan `--r-brand-mark-sm` (10 px)
   berbeda 1 px dan tidak dipakai di CSS.

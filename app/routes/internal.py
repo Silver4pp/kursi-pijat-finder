@@ -5,7 +5,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from starlette.datastructures import UploadFile
 
 from .. import models
@@ -40,7 +40,24 @@ def internal_dashboard(request: Request, db: Session = Depends(get_db)):
             .group_by(models.ChangeRequest.status)
         ).all()
     )
-    spots = list(db.scalars(select(models.Spot).where(models.Spot.is_published.is_(True))).all())
+    spots = list(
+        db.scalars(
+            select(models.Spot)
+            .join(models.Spot.venue)
+            .where(models.Spot.is_published.is_(True))
+            .options(
+                selectinload(models.Spot.venue),
+                selectinload(models.Spot.placements).selectinload(models.Placement.brand),
+                selectinload(models.Spot.placements).selectinload(models.Placement.chair_type),
+            )
+            .order_by(
+                models.Venue.name,
+                models.Spot.floor,
+                models.Spot.name,
+                models.Spot.id,
+            )
+        ).all()
+    )
     return render(
         request,
         "internal.html",
@@ -276,4 +293,115 @@ async def create_spot_update(spot_id: str, request: Request, db: Session = Depen
     db.commit()
     return redirect_with_flash(
         "/internal", "Usulan perubahan titik terkirim dan menunggu pemeriksaan admin."
+    )
+
+
+@router.get("/internal/penempatan/{placement_id}/usulkan")
+def propose_placement_change(placement_id: str, request: Request, db: Session = Depends(get_db)):
+    user, response = require_user(request, db, roles={"data_entry", "admin"})
+    if response:
+        return response
+    placement = db.get(models.Placement, placement_id)
+    if not placement or placement.effective_to is not None:
+        raise HTTPException(404, "Penempatan aktif tidak ditemukan")
+    return render(
+        request,
+        "proposal_placement.html",
+        {
+            "placement": placement,
+            "spot": placement.spot,
+            "venue": placement.spot.venue,
+            "brands": list(db.scalars(select(models.Brand).order_by(models.Brand.name)).all()),
+            "chair_types": list(
+                db.scalars(select(models.ChairType).order_by(models.ChairType.name)).all()
+            ),
+            "today": date.today(),
+        },
+        db,
+    )
+
+
+@router.post("/internal/penempatan/{placement_id}/usulkan")
+async def create_placement_change(
+    placement_id: str, request: Request, db: Session = Depends(get_db)
+):
+    user, response = require_user(request, db, roles={"data_entry", "admin"})
+    if response:
+        return response
+    placement = db.get(models.Placement, placement_id)
+    if not placement:
+        raise HTTPException(404, "Penempatan tidak ditemukan")
+    form = await request.form()
+    check_csrf(request, str(form.get("csrf_token") or ""))
+
+    def clean(key):
+        return str(form.get(key) or "").strip()
+
+    if placement.effective_to is not None:
+        raise HTTPException(400, "Penempatan sudah berakhir dan tidak dapat diusulkan lagi")
+    action = clean("action")
+    if action not in {"close", "replace"}:
+        raise HTTPException(400, "Jenis usulan penempatan tidak dikenali")
+    try:
+        effective_to = date.fromisoformat(clean("effective_to"))
+    except ValueError as exc:
+        raise HTTPException(400, "Tanggal berakhir tidak valid") from exc
+    if placement.effective_from and effective_to < placement.effective_from:
+        raise HTTPException(400, "Tanggal berakhir tidak boleh sebelum tanggal mulai penempatan")
+    for numeric_field in ["quantity", "price_idr", "duration_minutes"]:
+        raw_value = clean(numeric_field)
+        if raw_value:
+            try:
+                if int(raw_value) < 0:
+                    raise ValueError
+            except ValueError as exc:
+                raise HTTPException(
+                    400, f"Kolom {numeric_field} harus berupa bilangan bulat yang valid"
+                ) from exc
+
+    spot = placement.spot
+    payload = {
+        "placement_id": placement.id,
+        "action": action,
+        "effective_to": effective_to.isoformat(),
+        "notes": clean("notes"),
+        "placement": {
+            "brand": placement.brand.name if placement.brand else None,
+            "type": placement.chair_type.name if placement.chair_type else None,
+            "operator": placement.operator.name if placement.operator else None,
+            "quantity": placement.quantity,
+            "venue": spot.venue.name,
+            "spot": spot.name,
+            "effective_from": (
+                placement.effective_from.isoformat() if placement.effective_from else None
+            ),
+        },
+    }
+    if action == "replace":
+        payload["replacement"] = {
+            "brand_id": clean("brand_id") or None,
+            "brand_name": clean("brand_name"),
+            "chair_type_id": clean("chair_type_id") or None,
+            "chair_type_name": clean("chair_type_name"),
+            "operator_name": clean("operator_name"),
+            "quantity": clean("quantity"),
+            "quantity_basis": clean("quantity_basis"),
+            "cost_type": clean("cost_type") or "belum_diketahui",
+            "tariff_type": clean("tariff_type"),
+            "price_idr": clean("price_idr"),
+            "duration_minutes": clean("duration_minutes"),
+            "price_is_starting_from": bool(form.get("price_is_starting_from")),
+            "payment_methods": form.getlist("payment_methods"),
+        }
+    change_request = models.ChangeRequest(
+        submitter_id=user.id,
+        kind=f"placement_{action}",
+        target_spot_id=spot.id,
+        payload_json=json.dumps(payload, ensure_ascii=False),
+        status="submitted",
+    )
+    db.add(change_request)
+    db.commit()
+    return redirect_with_flash(
+        "/internal", "Usulan penempatan terkirim dan menunggu pemeriksaan admin."
     )

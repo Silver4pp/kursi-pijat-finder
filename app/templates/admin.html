@@ -53,4 +53,20 @@
   {{ pager_nav(rat_pager, rat_prefix, 'rating') }}
   {% else %}<p>Tidak ada rating yang menunggu.</p>{% endif %}
 </section>
+
+<section class="content-section">
+  <h2>Penempatan berakhir</h2>
+  {% if ended_placements %}
+  <p class="muted">Menampilkan {{ ended_placements|length }} dari {{ ended_placement_count }} penempatan berakhir terbaru.</p>
+  <div class="table-like">
+  {% for placement in ended_placements %}
+    <div class="table-row">
+      <span><strong>{{ placement.spot.venue.name }} · {{ placement.spot.name }}</strong><small>Lantai {{ placement.spot.floor }}</small></span>
+      <span>{{ placement.brand.name if placement.brand else 'Merk belum terkonfirmasi' }} · {{ placement.chair_type.name if placement.chair_type else 'Tipe belum terkonfirmasi' }}</span>
+      <span>Berakhir {{ placement.effective_to.strftime('%d-%m-%Y') }}</span>
+    </div>
+  {% endfor %}
+  </div>
+  {% else %}<p>Belum ada penempatan yang berakhir.</p>{% endif %}
+</section>
 {% endblock %}

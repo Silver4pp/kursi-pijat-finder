@@ -5,6 +5,7 @@ import io
 import json
 import logging
 from datetime import UTC, datetime
+from math import ceil
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,7 +21,6 @@ from ..web import (
     CITIES,
     check_csrf,
     discard_staged_photo,
-    paginate,
     redirect_with_flash,
     render,
     require_user,
@@ -50,38 +50,116 @@ def _pager_prefix(request: Request, page_key: str) -> str:
     return f"/admin?{query}&{page_key}=" if query else f"/admin?{page_key}="
 
 
+ADMIN_QUEUE_PAGE_SIZE = 10
+
+
+def _page_window(total: int, page_param, per_page: int = ADMIN_QUEUE_PAGE_SIZE):
+    """Turn a page parameter into an offset and pager context, clamped like paginate()."""
+    try:
+        page = max(1, int(page_param))
+    except (TypeError, ValueError):
+        page = 1
+    pages = max(1, ceil(total / per_page))
+    page = min(page, pages)
+    pager = {"page": page, "pages": pages, "total": total, "per_page": per_page}
+    return (page - 1) * per_page, pager
+
+
 @router.get("/admin")
 def admin_dashboard(request: Request, db: Session = Depends(get_db)):
     user, response = require_user(request, db, roles={"admin"})
     if response:
         return response
+    location_total = (
+        db.scalar(
+            select(func.count(models.ChangeRequest.id)).where(
+                models.ChangeRequest.status == "submitted"
+            )
+        )
+        or 0
+    )
+    loc_offset, loc_pager = _page_window(location_total, request.query_params.get("loc_page"))
     location_queue = list(
         db.scalars(
             select(models.ChangeRequest)
             .where(models.ChangeRequest.status == "submitted")
-            .order_by(models.ChangeRequest.created_at)
+            .options(
+                selectinload(models.ChangeRequest.submitter),
+                selectinload(models.ChangeRequest.target_spot).selectinload(models.Spot.venue),
+            )
+            .order_by(models.ChangeRequest.created_at, models.ChangeRequest.id)
+            .limit(ADMIN_QUEUE_PAGE_SIZE)
+            .offset(loc_offset)
         ).all()
     )
+    rating_total = (
+        db.scalar(
+            select(func.count(models.RatingVersion.id)).where(
+                models.RatingVersion.status == "pending"
+            )
+        )
+        or 0
+    )
+    rat_offset, rat_pager = _page_window(rating_total, request.query_params.get("rat_page"))
     rating_queue = list(
         db.scalars(
             select(models.RatingVersion)
             .where(models.RatingVersion.status == "pending")
-            .order_by(models.RatingVersion.created_at)
+            .options(
+                selectinload(models.RatingVersion.rating)
+                .selectinload(models.Rating.placement)
+                .selectinload(models.Placement.brand),
+                selectinload(models.RatingVersion.rating)
+                .selectinload(models.Rating.placement)
+                .selectinload(models.Placement.chair_type),
+                selectinload(models.RatingVersion.rating)
+                .selectinload(models.Rating.placement)
+                .selectinload(models.Placement.spot)
+                .selectinload(models.Spot.venue),
+                selectinload(models.RatingVersion.rating).selectinload(models.Rating.user),
+                selectinload(models.RatingVersion.scores).selectinload(
+                    models.RatingAreaScore.body_area
+                ),
+            )
+            .order_by(models.RatingVersion.created_at, models.RatingVersion.id)
+            .limit(ADMIN_QUEUE_PAGE_SIZE)
+            .offset(rat_offset)
         ).all()
     )
-    loc_page, loc_pager = paginate(location_queue, request.query_params.get("loc_page"), 10)
-    rat_page, rat_pager = paginate(rating_queue, request.query_params.get("rat_page"), 10)
+    ended_placements = list(
+        db.scalars(
+            select(models.Placement)
+            .where(models.Placement.effective_to.is_not(None))
+            .options(
+                selectinload(models.Placement.spot).selectinload(models.Spot.venue),
+                selectinload(models.Placement.brand),
+                selectinload(models.Placement.chair_type),
+            )
+            .order_by(models.Placement.effective_to.desc(), models.Placement.id)
+            .limit(25)
+        ).all()
+    )
+    ended_placement_count = (
+        db.scalar(
+            select(func.count(models.Placement.id)).where(
+                models.Placement.effective_to.is_not(None)
+            )
+        )
+        or 0
+    )
     return render(
         request,
         "admin.html",
         {
-            "location_queue": loc_page,
-            "rating_queue": rat_page,
+            "location_queue": location_queue,
+            "rating_queue": rating_queue,
             "loc_pager": loc_pager,
             "rat_pager": rat_pager,
             "loc_prefix": _pager_prefix(request, "loc_page"),
             "rat_prefix": _pager_prefix(request, "rat_page"),
             "change_kind_labels": CHANGE_KIND_LABELS,
+            "ended_placements": ended_placements,
+            "ended_placement_count": ended_placement_count,
             "spot_count": db.scalar(select(func.count(models.Spot.id))) or 0,
             "venue_count": db.scalar(select(func.count(models.Venue.id))) or 0,
         },
@@ -174,6 +252,10 @@ async def decide_change(change_request_id: str, request: Request, db: Session = 
             spot = services.apply_spot_update(db, item, user, change_kind)
             item.applied_spot_id = spot.id
             item.change_kind = change_kind
+        elif item.kind in {"placement_close", "placement_replace"}:
+            spot = services.apply_placement_change(db, item, user)
+            item.applied_spot_id = spot.id
+            item.change_kind = "lapangan"
         else:
             raise ValueError("Jenis usulan belum didukung")
         item.status = "approved"

@@ -1,0 +1,152 @@
+"""First-boot proof on a real PostgreSQL server (analysis item T-3).
+
+The claim under test: a deployment whose first contact with PostgreSQL is this
+application comes up schema-created, migrated, seeded, and writable without
+falling back to SQLite.
+
+The module runs only when KPF_TEST_DATABASE_URL is set. The CI postgres job
+sets it against an empty service database (the fresh-deployment scenario);
+locally the variable is unset and every test here skips, so the default SQLite
+suite is unaffected. conftest.py pins DATABASE_URL to throwaway SQLite, so the
+server under test is reached only through this separate variable.
+"""
+
+import os
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import create_engine, func, inspect, select, text
+from sqlalchemy.orm import sessionmaker
+
+from app import db as app_db
+from app import models
+from app.seed import ACCESS_GROUPS, BODY_AREAS, seed_database
+
+POSTGRES_URL = os.getenv("KPF_TEST_DATABASE_URL", "").strip()
+
+pytestmark = pytest.mark.skipif(
+    not POSTGRES_URL,
+    reason="KPF_TEST_DATABASE_URL not set; the PostgreSQL boot proof runs in the CI postgres job",
+)
+
+# Tables whose row counts prove the seed ran exactly once, whatever the
+# demo-account switch happens to be set to by conftest.
+COUNTED = (models.BodyArea, models.AccessGroup, models.Venue, models.Spot, models.User)
+
+
+def _session_factory(engine):
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def _row_counts(db) -> dict[str, int]:
+    return {
+        table.__tablename__: db.scalar(select(func.count()).select_from(table)) for table in COUNTED
+    }
+
+
+@pytest.fixture(scope="module")
+def pg_engine():
+    engine = create_engine(POSTGRES_URL, pool_pre_ping=True)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def first_boot(pg_engine):
+    """Run the first boot against the server and record what happened.
+
+    In the CI job the service database starts empty, so this is exactly the
+    sequence a fresh deployment performs: create_all, then the idempotent
+    migrations, then seed twice (the second run must be a no-op).
+    """
+    app_db.Base.metadata.create_all(pg_engine)
+
+    # run_migrations() reads the module-level engine (app/db.py:161-163), which
+    # conftest pointed at throwaway SQLite; swap in the server under test for
+    # the duration of the call.
+    with patch.object(app_db, "engine", pg_engine):
+        app_db.run_migrations()
+
+    session = _session_factory(pg_engine)
+    with session() as db:
+        seed_database(db)
+        first = _row_counts(db)
+        seed_database(db)
+        second = _row_counts(db)
+
+    with pg_engine.connect() as conn:
+        migrations = sorted(conn.execute(text("SELECT name FROM schema_migrations")).scalars())
+    tables = set(inspect(pg_engine).get_table_names())
+
+    return {"tables": tables, "migrations": migrations, "first": first, "second": second}
+
+
+def test_url_resolution_chooses_postgres_without_fallback():
+    """The configured server wins over SQLite and is normalised to psycopg 3.
+
+    DATABASE_FALLBACK_USED (app/db.py:70-74) is False exactly when resolution
+    does not return the SQLite default, which is what the second assertion
+    pins down for this URL.
+    """
+    resolved = app_db.resolve_database_url(POSTGRES_URL)
+
+    assert resolved.startswith("postgresql+psycopg://"), (
+        "a plain postgresql:// URL must be normalised to the psycopg 3 driver"
+    )
+    assert resolved != app_db.DEFAULT_DATABASE_URL, (
+        "a reachable server must not trigger the SQLite fallback"
+    )
+
+
+def test_first_boot_creates_schema_migrates_and_seeds(first_boot):
+    for expected in ("venues", "spots", "ratings", "rating_versions", "schema_migrations"):
+        assert expected in first_boot["tables"], f"first boot did not create {expected}"
+
+    # Migration 0001 must have applied its indexes on the fresh database.
+    assert "0001_status_indexes" in first_boot["migrations"]
+
+    # Reference data is complete: body areas and access groups back the app
+    # itself, not just the demo content.
+    assert first_boot["second"]["body_areas"] == len(BODY_AREAS)
+    assert first_boot["second"]["access_groups"] == len(ACCESS_GROUPS)
+
+    # Seeding twice must not duplicate anything.
+    assert first_boot["first"] == first_boot["second"], "seed_database is not idempotent"
+
+
+def test_write_read_roundtrip(pg_engine, first_boot):
+    """Insert and read back one row; an existing schema alone proves nothing."""
+    assert "venues" in first_boot["tables"]
+
+    slug = "pg-roundtrip-venue"
+    session = _session_factory(pg_engine)
+    with session() as db:
+        # Remove any row an earlier local run may have left behind.
+        stale = db.scalar(select(models.Venue).where(models.Venue.slug == slug))
+        if stale is not None:
+            db.delete(stale)
+            db.commit()
+
+        venue = models.Venue(
+            name="Venue Roundtrip Postgres",
+            slug=slug,
+            category="mall",
+            address="Jl. Roundtrip No. 1",
+            admin_city="Jakarta Pusat",
+            district="Tanah Abang",
+            latitude=-6.2,
+            longitude=106.8,
+            opening_hours="Setiap hari (uji)",
+        )
+        db.add(venue)
+        db.commit()
+        db.refresh(venue)
+
+        found = db.scalar(select(models.Venue).where(models.Venue.slug == slug))
+        assert found is not None, "row inserted but not readable"
+        assert found.id == venue.id
+        assert found.latitude == pytest.approx(-6.2)
+        assert found.created_at.tzinfo is not None, "timezone-aware timestamp lost in transit"
+
+        db.delete(found)
+        db.commit()

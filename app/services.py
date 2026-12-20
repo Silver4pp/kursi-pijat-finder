@@ -7,13 +7,17 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import models
 from .uploads import upload_path
 
 logger = logging.getLogger("kpf")
+
+# A rating summary (per area, local or global) is shown only once at least this
+# many approved ratings back it.
+RATING_VISIBILITY_MIN = 5
 
 PAYMENT_LABELS = {
     "uang_tunai": "Uang tunai",
@@ -109,27 +113,21 @@ def purge_expired_auth_records(db: Session) -> int:
     stays intact. Returns the number of removed records.
     """
     now = datetime.now(UTC)
-    removed = 0
-
-    for session in db.scalars(select(models.Session)).all():
-        expires = session.expires_at
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=UTC)
-        if expires < now:
-            db.delete(session)
-            removed += 1
-
     cutoff = now - timedelta(days=365)
-    for subject in db.scalars(select(models.AnonymousSubject)).all():
-        last_seen = subject.last_seen_at
-        if last_seen.tzinfo is None:
-            last_seen = last_seen.replace(tzinfo=UTC)
-        if last_seen < cutoff and not subject.ratings:
-            db.delete(subject)
-            removed += 1
-
+    expired_sessions = db.execute(delete(models.Session).where(models.Session.expires_at < now))
+    has_ratings = (
+        select(models.Rating.id)
+        .where(models.Rating.anonymous_subject_id == models.AnonymousSubject.id)
+        .exists()
+    )
+    idle_subjects = db.execute(
+        delete(models.AnonymousSubject).where(
+            models.AnonymousSubject.last_seen_at < cutoff,
+            ~has_ratings,
+        )
+    )
     db.commit()
-    return removed
+    return (expired_sessions.rowcount or 0) + (idle_subjects.rowcount or 0)
 
 
 def purge_stale_staged_photos(db: Session, ttl_days: int) -> int:
@@ -217,15 +215,17 @@ def is_publicly_visible(spot: models.Spot, *, include_private: bool = False) -> 
     return bool(spot) and (include_private or not spot.is_private_only)
 
 
-def _public_type_placements(db: Session, chair_type_id) -> list[models.Placement]:
-    """Placements of one chair type that public pages are allowed to show."""
+def _public_placements_for_types(db: Session, chair_type_ids) -> list[models.Placement]:
+    """Placements of the given chair types that public pages are allowed to show."""
+    if not chair_type_ids:
+        return []
     return list(
         db.scalars(
             select(models.Placement)
             .join(models.Spot)
             .join(models.Venue)
             .where(
-                models.Placement.chair_type_id == chair_type_id,
+                models.Placement.chair_type_id.in_(chair_type_ids),
                 models.Placement.is_published.is_(True),
                 models.Placement.effective_to.is_(None),
                 models.Spot.is_published.is_(True),
@@ -234,6 +234,11 @@ def _public_type_placements(db: Session, chair_type_id) -> list[models.Placement
             )
         ).all()
     )
+
+
+def _public_type_placements(db: Session, chair_type_id) -> list[models.Placement]:
+    """Placements of one chair type that public pages are allowed to show."""
+    return _public_placements_for_types(db, [chair_type_id])
 
 
 def rating_summary_for_placement(db: Session, placement: models.Placement):
@@ -258,8 +263,28 @@ def rating_summary_for_placement(db: Session, placement: models.Placement):
                 "support_status": mapping.support_status,
                 "local": local_data,
                 "global": global_data,
-                "show_local": local_data["count"] >= 5,
-                "show_global": global_data["count"] >= 5,
+                "show_local": local_data["count"] >= RATING_VISIBILITY_MIN,
+                "show_global": global_data["count"] >= RATING_VISIBILITY_MIN,
+            }
+        )
+    return output
+
+
+def _type_summary_output(chair_type: models.ChairType, summary) -> list[dict]:
+    """Shape a per-area summary map into the rows public templates expect."""
+    empty = {"count": 0, "average": None, "account_count": 0, "anonymous_count": 0}
+    output = []
+    for mapping in sorted(
+        chair_type.body_areas, key=lambda m: m.body_area.sort_order if m.body_area else 0
+    ):
+        data = summary.get(mapping.body_area_id, empty)
+        output.append(
+            {
+                "mapping": mapping,
+                "area": mapping.body_area,
+                "support_status": mapping.support_status,
+                "summary": data,
+                "show": data["count"] >= RATING_VISIBILITY_MIN,
             }
         )
     return output
@@ -268,21 +293,25 @@ def rating_summary_for_placement(db: Session, placement: models.Placement):
 def rating_summary_for_type(db: Session, chair_type: models.ChairType):
     placements = _public_type_placements(db, chair_type.id)
     summary = summarize_scores(_approved_scores(db, placements))
-    empty = {"count": 0, "average": None, "account_count": 0, "anonymous_count": 0}
-    output = []
-    for mapping in sorted(
-        chair_type.body_areas, key=lambda m: m.body_area.sort_order if m.body_area else 0
-    ):
-        output.append(
-            {
-                "mapping": mapping,
-                "area": mapping.body_area,
-                "support_status": mapping.support_status,
-                "summary": summary.get(mapping.body_area_id, empty),
-                "show": summary.get(mapping.body_area_id, empty)["count"] >= 5,
-            }
-        )
-    return output
+    return _type_summary_output(chair_type, summary)
+
+
+def rating_summaries_for_types(db: Session, chair_types) -> dict[str, list[dict]]:
+    """Batch rating_summary_for_type for many types using constant query count."""
+    types = list(chair_types)
+    if not types:
+        return {}
+    placements = _public_placements_for_types(db, [item.id for item in types])
+    placement_types = {placement.id: placement.chair_type_id for placement in placements}
+    rows_by_type = defaultdict(list)
+    for score, rating in _approved_scores(db, placements):
+        type_id = placement_types.get(rating.placement_id)
+        if type_id is not None:
+            rows_by_type[type_id].append((score, rating))
+    return {
+        item.id: _type_summary_output(item, summarize_scores(rows_by_type.get(item.id, [])))
+        for item in types
+    }
 
 
 def _coordinate(value, field: str) -> float:
@@ -295,12 +324,20 @@ def _coordinate(value, field: str) -> float:
 
 def _resolve_access_groups(db: Session, codes) -> list[models.AccessGroup]:
     """Map access codes to groups and reject codes that no longer exist."""
-    wanted = [str(code) for code in codes if code]
+    wanted = []
+    for code in codes:
+        cleaned = str(code).strip()
+        if cleaned and cleaned not in wanted:
+            wanted.append(cleaned)
+    if not wanted:
+        raise ValueError("Kelompok akses wajib diisi")
     groups = list(
         db.scalars(select(models.AccessGroup).where(models.AccessGroup.code.in_(wanted))).all()
     )
-    if not groups:
-        raise ValueError("Kelompok akses tidak dikenali: " + ", ".join(wanted))
+    found = {group.code for group in groups}
+    missing = [code for code in wanted if code not in found]
+    if missing:
+        raise ValueError("Kelompok akses tidak dikenali: " + ", ".join(missing))
     return groups
 
 
@@ -318,6 +355,70 @@ def get_or_create_named(db: Session, model, name, **extra):
     db.add(obj)
     db.flush()
     return obj
+
+
+def _create_placement(
+    db: Session, spot_id: str, placement_data: dict, effective_from: date
+) -> models.Placement:
+    """Create one published placement row from a proposal payload block."""
+    brand = None
+    chair_type = None
+    if placement_data.get("brand_id"):
+        brand = db.get(models.Brand, placement_data["brand_id"])
+    elif placement_data.get("brand_name"):
+        brand = get_or_create_named(db, models.Brand, placement_data["brand_name"])
+    if placement_data.get("chair_type_id"):
+        chair_type = db.get(models.ChairType, placement_data["chair_type_id"])
+        if chair_type:
+            brand = chair_type.brand
+    elif brand and placement_data.get("chair_type_name"):
+        type_name = str(placement_data["chair_type_name"]).strip()
+        chair_type = db.scalar(
+            select(models.ChairType).where(
+                models.ChairType.brand_id == brand.id, models.ChairType.name == type_name
+            )
+        )
+        if chair_type is None:
+            chair_type = models.ChairType(
+                brand_id=brand.id,
+                name=type_name,
+                slug=unique_slug(db, models.ChairType, type_name),
+            )
+            db.add(chair_type)
+            db.flush()
+            for area in db.scalars(select(models.BodyArea)).all():
+                db.add(
+                    models.ChairTypeBodyArea(
+                        chair_type_id=chair_type.id,
+                        body_area_id=area.id,
+                        support_status="belum_dikonfirmasi",
+                    )
+                )
+    operator = get_or_create_named(db, models.Operator, placement_data.get("operator_name"))
+
+    placement = models.Placement(
+        spot_id=spot_id,
+        brand_id=brand.id if brand else None,
+        chair_type_id=chair_type.id if chair_type else None,
+        operator_id=operator.id if operator else None,
+        quantity=int(placement_data["quantity"]) if placement_data.get("quantity") else None,
+        quantity_basis=placement_data.get("quantity_basis") or None,
+        cost_type=placement_data.get("cost_type") or "belum_diketahui",
+        tariff_type=placement_data.get("tariff_type") or None,
+        price_idr=int(placement_data["price_idr"]) if placement_data.get("price_idr") else None,
+        duration_minutes=(
+            int(placement_data["duration_minutes"])
+            if placement_data.get("duration_minutes")
+            else None
+        ),
+        price_is_starting_from=bool(placement_data.get("price_is_starting_from")),
+        payment_methods=";".join(placement_data.get("payment_methods") or []),
+        effective_from=effective_from,
+        is_published=True,
+    )
+    db.add(placement)
+    db.flush()
+    return placement
 
 
 def apply_create_location(db: Session, change_request: models.ChangeRequest, admin: models.User):
@@ -363,64 +464,12 @@ def apply_create_location(db: Session, change_request: models.ChangeRequest, adm
     db.flush()
 
     placement_data = payload.get("placement") or {}
-    brand = None
-    chair_type = None
-    if placement_data.get("brand_id"):
-        brand = db.get(models.Brand, placement_data["brand_id"])
-    elif placement_data.get("brand_name"):
-        brand = get_or_create_named(db, models.Brand, placement_data["brand_name"])
-    if placement_data.get("chair_type_id"):
-        chair_type = db.get(models.ChairType, placement_data["chair_type_id"])
-        if chair_type:
-            brand = chair_type.brand
-    elif brand and placement_data.get("chair_type_name"):
-        type_name = str(placement_data["chair_type_name"]).strip()
-        chair_type = db.scalar(
-            select(models.ChairType).where(
-                models.ChairType.brand_id == brand.id, models.ChairType.name == type_name
-            )
-        )
-        if chair_type is None:
-            chair_type = models.ChairType(
-                brand_id=brand.id,
-                name=type_name,
-                slug=unique_slug(db, models.ChairType, type_name),
-            )
-            db.add(chair_type)
-            db.flush()
-            for area in db.scalars(select(models.BodyArea)).all():
-                db.add(
-                    models.ChairTypeBodyArea(
-                        chair_type_id=chair_type.id,
-                        body_area_id=area.id,
-                        support_status="belum_dikonfirmasi",
-                    )
-                )
-    operator = get_or_create_named(db, models.Operator, placement_data.get("operator_name"))
-
-    placement = models.Placement(
-        spot_id=spot.id,
-        brand_id=brand.id if brand else None,
-        chair_type_id=chair_type.id if chair_type else None,
-        operator_id=operator.id if operator else None,
-        quantity=int(placement_data["quantity"]) if placement_data.get("quantity") else None,
-        quantity_basis=placement_data.get("quantity_basis") or None,
-        cost_type=placement_data.get("cost_type") or "belum_diketahui",
-        tariff_type=placement_data.get("tariff_type") or None,
-        price_idr=int(placement_data["price_idr"]) if placement_data.get("price_idr") else None,
-        duration_minutes=(
-            int(placement_data["duration_minutes"])
-            if placement_data.get("duration_minutes")
-            else None
-        ),
-        price_is_starting_from=bool(placement_data.get("price_is_starting_from")),
-        payment_methods=";".join(placement_data.get("payment_methods") or []),
-        effective_from=parse_date(payload.get("verification", {}).get("checked_date"))
-        or date.today(),
-        is_published=True,
+    placement = _create_placement(
+        db,
+        spot.id,
+        placement_data,
+        parse_date(payload.get("verification", {}).get("checked_date")) or date.today(),
     )
-    db.add(placement)
-    db.flush()
 
     verification = payload.get("verification") or {}
     db.add(
@@ -564,6 +613,69 @@ def apply_spot_update(
     return spot
 
 
+def apply_placement_change(db: Session, change_request: models.ChangeRequest, admin: models.User):
+    """Close a placement or retire it in favour of a replacement placement."""
+    payload = json.loads(change_request.payload_json)
+    placement = db.get(models.Placement, payload.get("placement_id"))
+    if placement is None:
+        raise ValueError("Penempatan tidak ditemukan")
+    if change_request.target_spot_id and placement.spot_id != change_request.target_spot_id:
+        raise ValueError("Penempatan tidak sesuai dengan titik target")
+    action = payload.get("action")
+    if action not in {"close", "replace"}:
+        raise ValueError("Jenis perubahan penempatan tidak dikenali")
+    effective_to = parse_date(payload.get("effective_to"))
+    if effective_to is None:
+        raise ValueError("Tanggal berakhir tidak valid")
+    if placement.effective_to is not None:
+        raise ValueError("Penempatan sudah berakhir")
+    if placement.effective_from and effective_to < placement.effective_from:
+        raise ValueError("Tanggal berakhir tidak boleh sebelum tanggal mulai penempatan")
+
+    placement.effective_to = effective_to
+    spot = placement.spot
+    new_placement = None
+    if action == "replace":
+        new_placement = _create_placement(
+            db, spot.id, payload.get("replacement") or {}, effective_to
+        )
+        event_type = "placement_replaced"
+        event_placement_id = new_placement.id
+        summary = (
+            "Penempatan kursi diganti; penempatan sebelumnya berakhir "
+            f"{effective_to.strftime('%d-%m-%Y')}."
+        )
+    else:
+        event_type = "placement_closed"
+        event_placement_id = placement.id
+        summary = f"Penempatan kursi berakhir {effective_to.strftime('%d-%m-%Y')}."
+    db.add(
+        models.PublicChangeEvent(
+            spot_id=spot.id,
+            placement_id=event_placement_id,
+            event_type=event_type,
+            summary=summary,
+            effective_date=effective_to,
+            change_request_id=change_request.id,
+        )
+    )
+    audit(
+        db,
+        admin.id,
+        "spot",
+        spot.id,
+        "change_request_applied",
+        {
+            "change_request_id": change_request.id,
+            "placement_id": placement.id,
+            "action": action,
+            "effective_to": effective_to.isoformat(),
+            "replacement_placement_id": new_placement.id if new_placement else None,
+        },
+    )
+    return spot
+
+
 def active_placements(spot: models.Spot):
     return [p for p in spot.placements if p.is_published and p.effective_to is None]
 
@@ -624,6 +736,14 @@ def filter_spots(db: Session, params: dict) -> SearchResult:
             selectinload(models.Spot.venue),
             selectinload(models.Spot.placements),
             selectinload(models.Spot.access_groups),
+        )
+        # Deterministic order: pagination slices this list, and neither SQLite
+        # nor PostgreSQL guarantees row order without ORDER BY.
+        .order_by(
+            models.Venue.name,
+            models.Venue.id,
+            models.Spot.floor,
+            models.Spot.id,
         )
     )
     if params.get("city"):

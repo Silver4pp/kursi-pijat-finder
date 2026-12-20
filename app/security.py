@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import re
 import secrets
 import threading
 import time
@@ -7,10 +8,23 @@ from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 
 PBKDF2_ITERATIONS = 310_000
+MIN_PASSWORD_LENGTH = 8
 
 
 def utcnow():
     return datetime.now(UTC)
+
+
+def validate_password(password: str) -> str | None:
+    """Return an error message when a password breaks the shared policy.
+
+    Registration and the admin CLI both call this so the rules stay identical.
+    """
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return f"Kata sandi minimal {MIN_PASSWORD_LENGTH} karakter."
+    if not any(ch.isalpha() for ch in password) or not re.search(r"\d", password):
+        return "Kata sandi harus mengandung huruf dan angka."
+    return None
 
 
 def hash_password(password: str) -> str:

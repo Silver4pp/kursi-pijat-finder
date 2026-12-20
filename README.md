@@ -14,6 +14,7 @@ Aplikasi web untuk mencari lokasi kursi pijat di Jakarta. Pengguna dapat melihat
 - Saran pencarian muncul saat mengetik (mengambil dari `/api/v1/suggest`).
 - Daftar hasil gedung dan antrean admin ditampilkan per halaman (10 item per halaman).
 - Admin dapat mengubah data gedung dari halaman detail gedung dan mengekspor titik kursi ke CSV (`/admin/export/spots.csv`).
+- Petugas dapat mengusulkan penutupan atau penggantian penempatan kursi; setelah disetujui admin, `effective_to` terisi dan penempatan lama tidak lagi tampil publik. Halaman admin menampilkan daftar penempatan berakhir.
 
 ## Teknologi
 
@@ -32,6 +33,25 @@ Gunakan Python 3.11 atau yang lebih baru. Instalasi dan pengujian telah dijalank
 Uvicorn dipasang tanpa paket tambahan `standard` karena aplikasi tidak membutuhkan PyYAML. Opsi `--reload` tetap tersedia untuk pengembangan.
 
 Buka terminal di folder utama proyek, yaitu folder yang berisi `requirements.txt`. Nama dan lokasi folder proyek bebas; perintah di bawah menyimpan virtual environment di folder pengguna, bukan di dalam proyek. Aktivasi virtual environment tidak diperlukan karena perintah langsung memakai Python dari environment tersebut.
+
+**Cara tercepat (setelah dependensi terpasang)**
+
+`run.py` di folder proyek menjalankan server dengan auto-reload dan akun data contoh (`ALLOW_DEMO_ACCOUNTS=1`) untuk pengembangan lokal:
+
+```powershell
+& "$env:USERPROFILE\.virtualenvs\kursi-pijat-finder\Scripts\python.exe" run.py
+```
+
+Atau aktifkan virtual environment dulu, lalu cukup `python run.py` (atau `py run.py` bila launcher `py` menunjuk ke environment tersebut):
+
+```powershell
+& "$env:USERPROFILE\.virtualenvs\kursi-pijat-finder\Scripts\Activate.ps1"
+python run.py
+```
+
+Opsi: `python run.py 8002` untuk ganti port, `--no-reload` untuk mematikan auto-reload, `--no-demo` untuk tidak mengaktifkan akun contoh. Saat `APP_ENV=production`, akun contoh tidak pernah diaktifkan oleh `run.py`. Buka `http://127.0.0.1:8001`. Database, data referensi, dan data contoh dibuat otomatis saat aplikasi pertama kali dijalankan.
+
+**Instalasi manual dengan Uvicorn**
 
 **Windows PowerShell (Python 3.15)**
 
@@ -77,6 +97,16 @@ Akun berikut hanya dibuat bila `ALLOW_DEMO_ACCOUNTS=1` diatur saat database pert
 
 Rating juga dapat diberikan tanpa akun. Token anonim disimpan di browser; menghapus cookie dapat menghilangkan akses ke rating anonim tersebut.
 
+## Membuat admin pertama
+
+Tanpa `ALLOW_DEMO_ACCOUNTS=1` (termasuk di produksi) aplikasi tidak membuat akun apa pun. Setelah database dan konfigurasi siap, buat admin pertama dari terminal interaktif:
+
+```powershell
+& "$venv\Scripts\python.exe" -m app.cli create-admin --name "Admin" --email admin@domainanda
+```
+
+Perintah ini menyiapkan skema, menjalankan migrasi, mengisi data referensi, lalu meminta kata sandi dua kali tanpa menampilkannya. Kata sandi tidak pernah diterima lewat argumen sehingga tidak masuk riwayat shell; aturannya sama dengan pendaftaran (minimal 8 karakter, berisi huruf dan angka). Email yang sudah terdaftar ditolak tanpa mengubah kata sandinya.
+
 ## Database dan berkas unggahan
 
 Database berada di `data/app.db` dan foto tersimpan di `data/uploads/`. Keduanya tidak disertakan dalam repositori. Untuk mengulang data contoh, hentikan aplikasi lalu hapus `data/app.db`. Data yang sudah ditambahkan akan ikut terhapus.
@@ -112,7 +142,7 @@ Variabel lingkungan yang dikenali aplikasi:
 | `HOST` | `127.0.0.1` | Alamat ikat saat dijalankan lewat `python app/main.py` |
 | `PORT` | `8001` | Port ikat saat dijalankan lewat `python app/main.py` |
 
-Tabel di atas adalah daftar lengkap variabel yang dikenali aplikasi. Ekspor variabelnya di shell atau di environment layanan; berkas `.env` diabaikan oleh `.gitignore` dan aplikasi tidak memuatnya sendiri.
+Tabel di atas adalah daftar lengkap variabel yang dikenali aplikasi. Ekspor variabelnya di shell atau di environment layanan; berkas `.env` diabaikan oleh `.gitignore` dan aplikasi tidak memuatnya sendiri. `.env.example` menyediakan daftar variabel yang sama dengan nilai contoh yang aman untuk dijadikan acuan.
 
 Pembatas laju disimpan di memori proses; jalankan satu proses Uvicorn atau pasang penyimpanan bersama bila menjalankan banyak worker. Log akses Uvicorn menyaring permintaan aset di `/static/*` supaya konsol hanya menampilkan permintaan halaman dan API. Sesi login kedaluwarsa dan subjek anonim yang tidak aktif lebih dari setahun dibersihkan otomatis saat aplikasi dimulai, begitu juga foto usulan yang melewati `STAGED_PHOTO_TTL_DAYS`.
 
@@ -146,11 +176,11 @@ Dependensi diuji terhadap basis data advisory lewat `pip-audit` di CI, dan Depen
 
 ## Batasan
 
-Aplikasi ini ditujukan untuk pengujian lokal, **belum siap dibuka ke publik**. Akun contoh hanya dibuat dengan `ALLOW_DEMO_ACCOUNTS=1`; tanpa flag itu aplikasi berjalan tanpa akun sama sekali. Sebelum menerapkan aplikasi secara daring, siapkan autentikasi dan konfigurasi produksi, HTTPS dan cookie aman (`COOKIE_SECURE=1`), pencadangan, penyimpanan foto, serta tinjau keamanan dan kebijakan penyedia tile peta. Pembatas laju berjalan di memori proses tunggal; untuk banyak worker perlu penyimpanan bersama.
+Aplikasi ini ditujukan untuk pengujian lokal, **belum siap dibuka ke publik**. Akun contoh hanya dibuat dengan `ALLOW_DEMO_ACCOUNTS=1`; tanpa flag itu aplikasi berjalan tanpa akun sama sekali (buat admin pertama lewat `python -m app.cli create-admin`, lihat bagian Membuat admin pertama). Sebelum menerapkan aplikasi secara daring, siapkan autentikasi dan konfigurasi produksi, HTTPS dan cookie aman (`COOKIE_SECURE=1`), pencadangan, penyimpanan foto, serta tinjau keamanan dan kebijakan penyedia tile peta. Pembatas laju berjalan di memori proses tunggal; untuk banyak worker perlu penyimpanan bersama.
 
 Fasilitas dengan akses terbatas (karyawan, penghuni, tamu undangan) tidak ditampilkan di halaman gedung, halaman detail titik, maupun saran pencarian. Fasilitas itu hanya muncul di hasil pencarian bila pengguna memilih filter akses yang sesuai atau mencari nama gedungnya secara langsung.
 
-Formulir penggantian penempatan kursi dan impor data massal belum tersedia. Data contoh perlu diganti dengan data yang telah diperiksa sebelum digunakan sebagai informasi publik.
+Formulir penutupan dan penggantian penempatan kursi tersedia di ruang petugas, sedangkan impor data massal belum tersedia. Data contoh perlu diganti dengan data yang telah diperiksa sebelum digunakan sebagai informasi publik.
 
 ## Komponen pihak ketiga
 

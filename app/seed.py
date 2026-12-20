@@ -67,7 +67,7 @@ def seed_database(db: Session) -> None:
     if not config.ALLOW_DEMO_ACCOUNTS:
         logger.info(
             "Data contoh tidak dibuat (ALLOW_DEMO_ACCOUNTS tidak diaktifkan). "
-            "Buat admin pertama secara manual bila diperlukan."
+            "Buat admin pertama dengan: python -m app.cli create-admin --name ... --email ..."
         )
         db.commit()
         return

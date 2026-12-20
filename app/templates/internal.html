@@ -21,7 +21,7 @@
   <div class="table-like">
     {% for item in my_requests %}
     <div class="table-row">
-      <span><strong>{{ 'Lokasi baru' if item.kind == 'create_location' else 'Perubahan titik' }}</strong><small>Dibuat {{ item.created_at.strftime('%d-%m-%Y %H:%M') }}</small></span>
+      <span><strong>{{ change_kind_labels.get(item.kind, item.kind) }}</strong><small>Dibuat {{ item.created_at.strftime('%d-%m-%Y %H:%M') }}</small></span>
       <span class="badge badge-{{ item.status }}">{{ status_labels.get(item.status, item.status) }}</span>
       <span>{{ item.review_note or '-' }}</span>
     </div>
@@ -39,6 +39,9 @@
       <p>Lantai {{ spot.floor }} · {{ spot.name }}</p>
       <p class="muted">Versi data {{ spot.version }} · terakhir diperiksa {{ spot.last_verified_at.strftime('%d-%m-%Y') if spot.last_verified_at else '-' }}</p>
       <a class="button secondary" href="/internal/titik/{{ spot.id }}/usulkan">Usulkan perubahan</a>
+      {% for placement in spot.placements if placement.effective_to is none %}
+      <p class="muted">{{ placement.brand.name if placement.brand else 'Merk belum terkonfirmasi' }} · {{ placement.chair_type.name if placement.chair_type else 'Tipe belum terkonfirmasi' }} <a href="/internal/penempatan/{{ placement.id }}/usulkan">Usulkan tutup/ganti</a></p>
+      {% endfor %}
     </article>
   {% endfor %}
   </div>

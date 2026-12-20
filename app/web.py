@@ -40,7 +40,12 @@ CATEGORIES = {
     "kebugaran": "Kebugaran",
     "lainnya": "Lainnya",
 }
-CHANGE_KIND_LABELS = {"create_location": "Lokasi baru", "spot_update": "Perubahan titik"}
+CHANGE_KIND_LABELS = {
+    "create_location": "Lokasi baru",
+    "spot_update": "Perubahan titik",
+    "placement_close": "Penutupan penempatan",
+    "placement_replace": "Penggantian penempatan",
+}
 REQUEST_STATUS_LABELS = {
     "submitted": "Menunggu pemeriksaan",
     "returned": "Dikembalikan",
@@ -142,6 +147,7 @@ def render(request: Request, template: str, context: dict, db: Session, status_c
         "method_labels": services.METHOD_LABELS,
         "categories": CATEGORIES,
         "cities": CITIES,
+        "change_kind_labels": CHANGE_KIND_LABELS,
         "format_rupiah": services.format_rupiah,
         "format_decimal": services.format_decimal_id,
     }

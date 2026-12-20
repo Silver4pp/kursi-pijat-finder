@@ -3,16 +3,20 @@ import os
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from math import ceil
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import create_engine, event, inspect, select, text
+from sqlalchemy.orm import Session
 
 from app import config, models, services
-from app.db import SessionLocal
+from app import db as app_db
+from app.db import SessionLocal, engine
 from app.main import app
+from app.security import verify_password
 
 
 def test_main_can_be_run_as_a_script_from_another_directory(tmp_path):
@@ -581,6 +585,35 @@ def test_register_rejects_mismatched_or_weak_password():
         assert ok.status_code == 303
 
 
+def test_register_accepts_non_ascii_letters_with_digit():
+    email = "penguji-unicode@example.com"
+    try:
+        with TestClient(app) as client:
+            client.get("/daftar")
+            response = client.post(
+                "/daftar",
+                data={
+                    "csrf_token": csrf(client),
+                    "name": "Penguji Unicode",
+                    "email": email,
+                    "password": "ñúñú1234",
+                    "confirm": "ñúñú1234",
+                },
+                follow_redirects=False,
+            )
+            assert response.status_code == 303
+            with SessionLocal() as db:
+                user = db.scalar(select(models.User).where(models.User.email == email))
+                assert user is not None
+                assert verify_password("ñúñú1234", user.password_hash)
+    finally:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == email))
+            if user is not None:
+                db.delete(user)
+                db.commit()
+
+
 def test_unpublished_venue_hides_spot_detail_and_type_listing():
     with SessionLocal() as db:
         venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
@@ -766,17 +799,414 @@ def test_home_pagination_spans_two_pages():
         page1 = client.get("/").text
         assert 'class="pager"' in page1
         assert "Berikutnya" in page1
-        assert "Halaman 1 dari 2" in page1
+        heading = re.search(r"Halaman 1 dari (\d+)", page1)
+        assert heading is not None
+        total_pages = int(heading.group(1))
+        assert total_pages >= 2
 
-        page2 = client.get("/?page=2").text
-        assert "Sebelumnya" in page2
-        # Paginated page 2 must not repeat page-1 venues.
-        assert "Paginasi Test Mall 0" not in page2
-        assert "Paginasi Test Mall 10" in page2
+        paginasi_pattern = re.compile(r"/venue/paginasi-test-mall-(\d+)")
+        page_sets = []
+        pages = [page1] + [
+            client.get(f"/?page={number}").text for number in range(2, total_pages + 1)
+        ]
+        for page_number, html in enumerate(pages, start=1):
+            assert 'class="pager"' in html
+            if page_number > 1:
+                assert "Sebelumnya" in html
+            found = set(paginasi_pattern.findall(html))
+            assert found, f"page {page_number} listed no pagination venues"
+            page_sets.append(found)
+        # Every venue must appear on exactly one page: none repeated, none dropped.
+        assert set().union(*page_sets) == {str(number) for number in range(11)}
+        assert sum(len(found) for found in page_sets) == 11
 
         # Out-of-range and non-numeric page values fall back safely.
         assert "Sebelumnya" in client.get("/?page=99").text
-        assert "Halaman 1 dari 2" in client.get("/?page=abc").text
+        assert f"Halaman 1 dari {total_pages}" in client.get("/?page=abc").text
+
+
+def test_filter_spots_orders_venues_by_name_not_insertion_order():
+    """Pagination slices the filtered list, so SQL order must be deterministic.
+
+    Inserting Z before A proves the order comes from an explicit ORDER BY, not
+    from row insertion order (which is not guaranteed to match across SQLite
+    and PostgreSQL, and can change after UPDATE).
+    """
+    venues = (
+        ("urutan-uji-zeta", "Urutan Uji Zeta"),
+        ("urutan-uji-alfa", "Urutan Uji Alfa"),
+    )
+    with SessionLocal() as db:
+        for slug, name in venues:
+            venue = db.scalar(select(models.Venue).where(models.Venue.slug == slug))
+            if venue is None:
+                venue = models.Venue(
+                    name=name,
+                    slug=slug,
+                    category="mall",
+                    address="Jl. Uji Urutan 1",
+                    admin_city="Jakarta Pusat",
+                    latitude=-6.2,
+                    longitude=106.8,
+                    is_published=True,
+                )
+                db.add(venue)
+                db.flush()
+            if db.scalar(select(models.Spot).where(models.Spot.slug == f"{slug}-spot")) is None:
+                db.add(
+                    models.Spot(
+                        venue_id=venue.id,
+                        name="Lantai 1 urutan",
+                        slug=f"{slug}-spot",
+                        floor="1",
+                        zone_landmark="Dekat pintu",
+                        existence_status="ada",
+                        is_published=True,
+                    )
+                )
+        db.commit()
+
+        slugs = [spot.venue.slug for spot in services.filter_spots(db, {}).spots]
+        assert slugs.index("urutan-uji-alfa") < slugs.index("urutan-uji-zeta")
+
+        # Renaming through UPDATE must re-order too, not just append in place.
+        zeta = db.scalar(select(models.Venue).where(models.Venue.slug == "urutan-uji-zeta"))
+        zeta.name = "Urutan Uji Aaa"
+        db.commit()
+        slugs = [spot.venue.slug for spot in services.filter_spots(db, {}).spots]
+        assert slugs.index("urutan-uji-zeta") < slugs.index("urutan-uji-alfa")
+        zeta.name = "Urutan Uji Zeta"
+        db.commit()
+
+
+def _add_pending_admin_queue_rows(count: int, tag: str):
+    """Insert pending requests/ratings dated 2000 so they land on admin page 1."""
+    request_ids: list[str] = []
+    version_ids: list[str] = []
+    old = datetime(2000, 1, 1, tzinfo=UTC)
+    with SessionLocal() as db:
+        admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+        spot = db.scalar(select(models.Spot).order_by(models.Spot.id))
+        placement = db.scalar(
+            select(models.Placement)
+            .where(
+                models.Placement.is_published.is_(True),
+                models.Placement.brand_id.is_not(None),
+                models.Placement.chair_type_id.is_not(None),
+            )
+            .order_by(models.Placement.id)
+        )
+        area = db.scalar(select(models.BodyArea).order_by(models.BodyArea.id))
+        for index in range(count):
+            request_row = models.ChangeRequest(
+                submitter_id=admin.id,
+                kind="spot_update",
+                target_spot_id=spot.id,
+                payload_json="{}",
+                status="submitted",
+                created_at=old,
+            )
+            subject = models.AnonymousSubject(token_hash=f"qcount-{tag}-{index}")
+            db.add_all([request_row, subject])
+            db.flush()
+            rating = models.Rating(placement_id=placement.id, anonymous_subject_id=subject.id)
+            db.add(rating)
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="pending",
+                created_at=old,
+            )
+            db.add(version)
+            db.flush()
+            db.add(
+                models.RatingAreaScore(rating_version_id=version.id, body_area_id=area.id, stars=4)
+            )
+            request_ids.append(request_row.id)
+            version_ids.append(version.id)
+        db.commit()
+    return request_ids, version_ids
+
+
+def _delete_admin_queue_rows(request_ids: list[str], version_ids: list[str]):
+    with SessionLocal() as db:
+        for request_id in request_ids:
+            item = db.get(models.ChangeRequest, request_id)
+            if item:
+                db.delete(item)
+        for version_id in version_ids:
+            version = db.get(models.RatingVersion, version_id)
+            if version:
+                rating = version.rating
+                subject = rating.anonymous_subject if rating else None
+                db.delete(version)
+                db.flush()
+                if rating:
+                    db.delete(rating)
+                if subject:
+                    db.delete(subject)
+        db.commit()
+
+
+def _capture_admin_dashboard_selects(client: TestClient) -> list[str]:
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        response = client.get("/admin")
+        assert response.status_code == 200
+        return statements
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+
+def _count_admin_dashboard_selects(client: TestClient) -> int:
+    return len(_capture_admin_dashboard_selects(client))
+
+
+def _capture_selects_for_path(client: TestClient, path: str) -> list[str]:
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        response = client.get(path)
+        assert response.status_code == 200
+        return statements
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+
+def _count_selects_for_path(client: TestClient, path: str) -> int:
+    return len(_capture_selects_for_path(client, path))
+
+
+def test_type_page_query_count_does_not_grow_per_placement():
+    path = "/merk/merk-aruna-contoh/tipe-punggung-satu"
+    placement_ids: list[str] = []
+    with TestClient(app) as client:
+        baseline_statements = _capture_selects_for_path(client, path)
+        with SessionLocal() as db:
+            brand = db.scalar(select(models.Brand).where(models.Brand.slug == "merk-aruna-contoh"))
+            chair_type = db.scalar(
+                select(models.ChairType).where(
+                    models.ChairType.brand_id == brand.id,
+                    models.ChairType.slug == "tipe-punggung-satu",
+                )
+            )
+            spot = db.scalar(select(models.Spot).order_by(models.Spot.id))
+            for _ in range(3):
+                placement = models.Placement(
+                    spot_id=spot.id,
+                    brand_id=brand.id,
+                    chair_type_id=chair_type.id,
+                    is_published=True,
+                )
+                db.add(placement)
+                db.flush()
+                placement_ids.append(placement.id)
+            db.commit()
+        try:
+            expanded_statements = _capture_selects_for_path(client, path)
+            assert len(expanded_statements) == len(baseline_statements), "\n---\n".join(
+                expanded_statements
+            )
+        finally:
+            with SessionLocal() as db:
+                for placement_id in placement_ids:
+                    placement = db.get(models.Placement, placement_id)
+                    if placement:
+                        db.delete(placement)
+                db.commit()
+
+
+def test_venue_page_query_count_does_not_grow_per_spot():
+    path = "/venue/gedung-kantor-demo"
+    spot_ids: list[str] = []
+    with TestClient(app) as client:
+        baseline = _count_selects_for_path(client, path)
+        with SessionLocal() as db:
+            venue = db.scalar(select(models.Venue).where(models.Venue.slug == "gedung-kantor-demo"))
+            public_group = db.scalar(
+                select(models.AccessGroup).where(models.AccessGroup.code == "umum")
+            )
+            for index in range(3):
+                spot = models.Spot(
+                    venue_id=venue.id,
+                    name=f"Titik Uji Venue {index}",
+                    slug=f"titik-uji-venue-{index}",
+                    floor="1",
+                    zone_landmark="Dekat pintu",
+                    existence_status="ada",
+                    is_published=True,
+                    access_groups=[public_group],
+                )
+                db.add(spot)
+                db.flush()
+                spot_ids.append(spot.id)
+            db.commit()
+        try:
+            expanded = _count_selects_for_path(client, path)
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                for spot_id in spot_ids:
+                    spot = db.get(models.Spot, spot_id)
+                    if spot:
+                        db.delete(spot)
+                db.commit()
+
+
+def test_spot_page_query_count_does_not_grow_per_placement():
+    path = "/venue/mall-demo-selatan/titik/dekat-eskalator-timur"
+    placement_ids: list[str] = []
+    with TestClient(app) as client:
+        baseline = _count_selects_for_path(client, path)
+        with SessionLocal() as db:
+            spot = db.scalar(select(models.Spot).where(models.Spot.slug == "dekat-eskalator-timur"))
+            brand = db.scalar(select(models.Brand).where(models.Brand.slug == "merk-aruna-contoh"))
+            chair_type = db.scalar(
+                select(models.ChairType).where(
+                    models.ChairType.brand_id == brand.id,
+                    models.ChairType.slug == "tipe-punggung-satu",
+                )
+            )
+            for _ in range(3):
+                placement = models.Placement(
+                    spot_id=spot.id,
+                    brand_id=brand.id,
+                    chair_type_id=chair_type.id,
+                    is_published=True,
+                )
+                db.add(placement)
+                db.flush()
+                placement_ids.append(placement.id)
+            db.commit()
+        try:
+            expanded = _count_selects_for_path(client, path)
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                for placement_id in placement_ids:
+                    placement = db.get(models.Placement, placement_id)
+                    if placement:
+                        db.delete(placement)
+                db.commit()
+
+
+def test_brands_page_query_count_does_not_grow_per_brand_or_type():
+    brand_id = None
+    with TestClient(app) as client:
+        baseline = _count_selects_for_path(client, "/merk")
+        with SessionLocal() as db:
+            brand = models.Brand(name="Merk Uji Batch", slug="merk-uji-batch")
+            db.add(brand)
+            db.flush()
+            chair_type = models.ChairType(
+                brand_id=brand.id, name="Tipe Uji Batch", slug="tipe-uji-batch"
+            )
+            db.add(chair_type)
+            db.flush()
+            area = db.scalar(select(models.BodyArea).order_by(models.BodyArea.sort_order))
+            db.add(
+                models.ChairTypeBodyArea(
+                    chair_type_id=chair_type.id,
+                    body_area_id=area.id,
+                    support_status="didukung",
+                )
+            )
+            db.commit()
+            brand_id = brand.id
+
+        try:
+            expanded = _count_selects_for_path(client, "/merk")
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                db.commit()
+
+
+def test_admin_queues_use_sql_pagination():
+    with TestClient(app) as admin:
+        login(admin, "admin@example.com", "Admin123!")
+        statements = _capture_admin_dashboard_selects(admin)
+
+    for table in ("change_requests", "rating_versions"):
+        matching = [stmt for stmt in statements if f"FROM {table}" in stmt]
+        assert matching, f"no SELECT captured for {table}"
+        assert any("LIMIT" in stmt.upper() for stmt in matching), (
+            f"{table} queue must be limited in SQL, not sliced in memory"
+        )
+
+
+def test_admin_queue_page_clamps_out_of_range_and_invalid_params():
+    request_ids: list[str] = []
+    version_ids: list[str] = []
+    try:
+        request_ids, version_ids = _add_pending_admin_queue_rows(11, "clamp")
+        with SessionLocal() as db:
+            loc_total = len(
+                db.scalars(
+                    select(models.ChangeRequest.id).where(
+                        models.ChangeRequest.status == "submitted"
+                    )
+                ).all()
+            )
+            rat_total = len(
+                db.scalars(
+                    select(models.RatingVersion.id).where(models.RatingVersion.status == "pending")
+                ).all()
+            )
+        loc_pages = max(1, ceil(loc_total / 10))
+        rat_pages = max(1, ceil(rat_total / 10))
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            last_page = admin.get("/admin?loc_page=999&rat_page=999")
+            assert last_page.status_code == 200
+            assert f"Halaman {loc_pages} dari {loc_pages}" in last_page.text
+            assert f"Halaman {rat_pages} dari {rat_pages}" in last_page.text
+            assert last_page.text.count("/admin/usulan/") == loc_total - (loc_pages - 1) * 10
+
+            invalid_page = admin.get("/admin?loc_page=abc&rat_page=xyz")
+            assert invalid_page.status_code == 200
+            assert f"Halaman 1 dari {loc_pages}" in invalid_page.text
+            assert f"Halaman 1 dari {rat_pages}" in invalid_page.text
+    finally:
+        _delete_admin_queue_rows(request_ids, version_ids)
+
+
+def test_admin_dashboard_query_count_does_not_grow_per_queue_row():
+    request_ids: list[str] = []
+    version_ids: list[str] = []
+    try:
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            new_requests, new_versions = _add_pending_admin_queue_rows(2, "base")
+            request_ids += new_requests
+            version_ids += new_versions
+            rows_with_two = _count_admin_dashboard_selects(admin)
+
+            new_requests, new_versions = _add_pending_admin_queue_rows(2, "extra")
+            request_ids += new_requests
+            version_ids += new_versions
+            rows_with_four = _count_admin_dashboard_selects(admin)
+
+            assert rows_with_four == rows_with_two
+    finally:
+        _delete_admin_queue_rows(request_ids, version_ids)
 
 
 def test_admin_queue_pagination():
@@ -1043,6 +1473,195 @@ def test_create_location_rejects_unknown_access_groups():
             assert "Kelompok akses tidak dikenali" in str(exc)
         else:
             raise AssertionError("unknown access groups must be rejected")
+
+
+def _access_group_payload(name: str, access_groups: list[str]) -> dict:
+    return {
+        "venue": {
+            "name": f"Venue {name}",
+            "category": "mall",
+            "address": "Jl. Uji Kode 2",
+            "admin_city": "Jakarta Pusat",
+            "latitude": "-6.2",
+            "longitude": "106.8",
+        },
+        "spot": {
+            "name": name,
+            "floor": "1",
+            "zone_landmark": "Dekat pintu",
+            "existence_status": "ada",
+            "access_groups": access_groups,
+        },
+        "placement": {},
+        "verification": {"checked_date": "2026-11-01"},
+        "photo": {},
+    }
+
+
+def test_create_location_rejects_partially_unknown_access_groups():
+    with SessionLocal() as db:
+        admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+        payload = _access_group_payload("Titik Kode Akses Sebagian", ["umum", "kode_palsu"])
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json=json.dumps(payload),
+            status="submitted",
+        )
+        db.add(change)
+        db.commit()
+
+        try:
+            services.apply_create_location(db, change, admin)
+        except ValueError as exc:
+            db.rollback()
+            assert "kode_palsu" in str(exc)
+        else:
+            raise AssertionError("partially unknown access groups must be rejected")
+
+
+def test_create_location_normalizes_duplicate_access_codes():
+    with SessionLocal() as db:
+        admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+        payload = _access_group_payload("Titik Kode Akses Ganda", [" umum ", "umum  "])
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json=json.dumps(payload),
+            status="submitted",
+        )
+        db.add(change)
+        db.commit()
+
+        spot, _ = services.apply_create_location(db, change, admin)
+        db.commit()
+
+        assert spot.access_codes == ["umum"]
+
+
+def test_resolve_access_groups_rejects_empty_selection():
+    with SessionLocal() as db, pytest.raises(ValueError, match="Kelompok akses"):
+        services._resolve_access_groups(db, [])
+
+
+def test_schema_migrations_add_query_indexes_idempotently(tmp_path):
+    from unittest.mock import patch
+
+    migrate_engine = create_engine(f"sqlite:///{tmp_path / 'migrations.db'}")
+    app_db.Base.metadata.create_all(migrate_engine)
+    try:
+        with patch.object(app_db, "engine", migrate_engine):
+            app_db.run_migrations()
+            app_db.run_migrations()
+
+        expected = {
+            "placements": "ix_placements_publication",
+            "change_requests": "ix_change_requests_status_created",
+            "rating_versions": "ix_rating_versions_status_created",
+            "sessions": "ix_sessions_expires_at",
+            "anonymous_subjects": "ix_anonymous_subjects_last_seen",
+        }
+        inspector = inspect(migrate_engine)
+        for table, index_name in expected.items():
+            found = {index["name"] for index in inspector.get_indexes(table)}
+            assert index_name in found, f"missing index {index_name} on {table}"
+        with migrate_engine.connect() as conn:
+            applied = set(conn.execute(text("SELECT name FROM schema_migrations")).scalars())
+        assert {"0001_status_indexes", "0002_query_indexes"} <= applied
+    finally:
+        migrate_engine.dispose()
+
+
+def test_purge_expired_auth_records_removes_expired_rows_in_bulk():
+    purge_engine = create_engine("sqlite://")
+    app_db.Base.metadata.create_all(purge_engine)
+    now = datetime.now(UTC)
+    try:
+        with Session(purge_engine) as db:
+            user = models.User(
+                id="purge-user",
+                name="Purge User",
+                email="purge@example.com",
+                password_hash="x",
+                role="public",
+            )
+            expired_hash = "expired" + "0" * 57
+            fresh_hash = "fresh" + "0" * 59
+            idle_hash = "idle" + "0" * 60
+            rated_hash = "rated" + "0" * 59
+            recent_hash = "recent" + "0" * 58
+            rated = models.AnonymousSubject(
+                token_hash=rated_hash, last_seen_at=now - timedelta(days=400)
+            )
+            db.add_all(
+                [
+                    user,
+                    models.Session(
+                        user_id=user.id,
+                        token_hash=expired_hash,
+                        expires_at=now - timedelta(days=1),
+                    ),
+                    models.Session(
+                        user_id=user.id,
+                        token_hash=fresh_hash,
+                        expires_at=now + timedelta(days=1),
+                    ),
+                    models.AnonymousSubject(
+                        token_hash=idle_hash, last_seen_at=now - timedelta(days=400)
+                    ),
+                    rated,
+                    models.AnonymousSubject(
+                        token_hash=recent_hash, last_seen_at=now - timedelta(days=10)
+                    ),
+                ]
+            )
+            db.flush()
+            db.add(models.Rating(placement_id="placement-1", anonymous_subject_id=rated.id))
+            db.commit()
+
+            removed = services.purge_expired_auth_records(db)
+
+            assert removed == 2
+            assert set(db.scalars(select(models.Session.token_hash)).all()) == {fresh_hash}
+            assert set(db.scalars(select(models.AnonymousSubject.token_hash)).all()) == {
+                rated_hash,
+                recent_hash,
+            }
+    finally:
+        purge_engine.dispose()
+
+
+def test_purge_expired_auth_records_does_not_query_per_subject():
+    purge_engine = create_engine("sqlite://")
+    app_db.Base.metadata.create_all(purge_engine)
+    now = datetime.now(UTC)
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    try:
+        with Session(purge_engine) as db:
+            db.add_all(
+                [
+                    models.AnonymousSubject(
+                        token_hash=f"bulk-idle-{index}",
+                        last_seen_at=now - timedelta(days=400),
+                    )
+                    for index in range(5)
+                ]
+            )
+            db.commit()
+            event.listen(purge_engine, "before_cursor_execute", capture)
+            try:
+                removed = services.purge_expired_auth_records(db)
+            finally:
+                event.remove(purge_engine, "before_cursor_execute", capture)
+            assert removed == 5
+            assert len(statements) <= 2
+    finally:
+        purge_engine.dispose()
 
 
 def test_type_rating_summary_ignores_placements_in_hidden_venues():
@@ -1554,3 +2173,471 @@ def test_seed_demo_content_requires_opt_in(tmp_path, monkeypatch):
             assert admin is not None
     finally:
         engine.dispose()
+
+
+def _create_spot_with_placement(suffix: str):
+    with SessionLocal() as db:
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        chair_type = db.scalar(
+            select(models.ChairType).where(models.ChairType.name == "Tipe Punggung Satu")
+        )
+        operator = db.scalar(select(models.Operator).where(models.Operator.name == "Relaks Demo"))
+        group = db.scalar(select(models.AccessGroup).where(models.AccessGroup.code == "umum"))
+        spot = models.Spot(
+            venue_id=venue.id,
+            name=f"Titik Uji {suffix}",
+            slug=f"titik-uji-{suffix}",
+            floor="3",
+            zone_landmark=f"Dekat patokan uji {suffix}",
+            access_groups=[group],
+            is_published=True,
+        )
+        db.add(spot)
+        db.flush()
+        placement = models.Placement(
+            spot_id=spot.id,
+            brand_id=chair_type.brand_id,
+            chair_type_id=chair_type.id,
+            operator_id=operator.id,
+            quantity=2,
+            quantity_basis="kunjungan",
+            cost_type="berbayar_per_sesi",
+            tariff_type="paket_tetap",
+            price_idr=15000,
+            duration_minutes=15,
+            payment_methods="qris",
+            effective_from=date(2026, 11, 1),
+            is_published=True,
+        )
+        db.add(placement)
+        db.commit()
+        return {
+            "venue_id": venue.id,
+            "venue_slug": venue.slug,
+            "venue_name": venue.name,
+            "spot_id": spot.id,
+            "spot_slug": spot.slug,
+            "spot_name": spot.name,
+            "placement_id": placement.id,
+        }
+
+
+def _delete_test_spot(spot_id: str):
+    with SessionLocal() as db:
+        for event in db.scalars(
+            select(models.PublicChangeEvent).where(models.PublicChangeEvent.spot_id == spot_id)
+        ).all():
+            db.delete(event)
+        db.flush()
+        for item in db.scalars(
+            select(models.ChangeRequest).where(models.ChangeRequest.target_spot_id == spot_id)
+        ).all():
+            db.delete(item)
+        db.flush()
+        spot = db.get(models.Spot, spot_id)
+        if spot:
+            db.delete(spot)
+        db.commit()
+
+
+def test_internal_dashboard_links_active_placements_to_change_form():
+    info = _create_spot_with_placement("dashboard-internal")
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            page = petugas.get("/internal")
+            assert page.status_code == 200
+            assert info["spot_name"] in page.text
+            assert f'href="/internal/penempatan/{info["placement_id"]}/usulkan"' in page.text
+            assert "Usulkan tutup/ganti" in page.text
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_internal_dashboard_orders_spots_by_venue_floor_and_name():
+    with SessionLocal() as db:
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        created: list[str] = []
+        # Insert in reverse alphabetical order so insertion order cannot pass by accident.
+        for suffix in ("Zulu", "Alfa"):
+            spot = models.Spot(
+                venue_id=venue.id,
+                name=f"Titik Urut {suffix}",
+                slug=f"titik-urut-{suffix.lower()}",
+                floor="9",
+                zone_landmark=f"Dekat patokan urut {suffix}",
+                is_published=True,
+            )
+            db.add(spot)
+            db.flush()
+            created.append(spot.id)
+        db.commit()
+
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            page = petugas.get("/internal")
+            assert page.status_code == 200
+            alfa = page.text.index("Titik Urut Alfa")
+            zulu = page.text.index("Titik Urut Zulu")
+            assert alfa < zulu
+    finally:
+        for spot_id in created:
+            _delete_test_spot(spot_id)
+
+
+def test_placement_replacement_requires_approval_and_retires_old_placement():
+    info = _create_spot_with_placement("ganti-penempatan")
+    try:
+        with SessionLocal() as db:
+            replacement_type = db.scalar(
+                select(models.ChairType).where(models.ChairType.name == "Tipe Punggung dan Kaki")
+            )
+            replacement_brand_id = replacement_type.brand_id
+            replacement_type_id = replacement_type.id
+
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            form_page = petugas.get(f"/internal/penempatan/{info['placement_id']}/usulkan")
+            assert form_page.status_code == 200
+            assert "Tanggal berakhir" in form_page.text
+            response = petugas.post(
+                f"/internal/penempatan/{info['placement_id']}/usulkan",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "replace",
+                    "effective_to": "2026-11-10",
+                    "notes": "Kursi lama rusak dan diganti.",
+                    "brand_id": replacement_brand_id,
+                    "brand_name": "",
+                    "chair_type_id": replacement_type_id,
+                    "chair_type_name": "",
+                    "operator_name": "Operator Pengganti Uji",
+                    "quantity": "3",
+                    "quantity_basis": "kunjungan",
+                    "cost_type": "berbayar_per_sesi",
+                    "tariff_type": "paket_tetap",
+                    "price_idr": "20000",
+                    "duration_minutes": "20",
+                    "payment_methods": ["qris", "uang_tunai"],
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in response.text
+
+        with SessionLocal() as db:
+            placement = db.get(models.Placement, info["placement_id"])
+            assert placement.effective_from == date(2026, 11, 1)
+            assert placement.effective_to is None
+            changes = list(
+                db.scalars(
+                    select(models.ChangeRequest).where(
+                        models.ChangeRequest.target_spot_id == info["spot_id"]
+                    )
+                ).all()
+            )
+            assert len(changes) == 1
+            assert changes[0].kind == "placement_replace"
+            change_id = changes[0].id
+            spot = db.get(models.Spot, info["spot_id"])
+            assert [p.id for p in services.active_placements(spot)] == [info["placement_id"]]
+
+        with TestClient(app) as public:
+            before_page = public.get(f"/venue/{info['venue_slug']}/titik/{info['spot_slug']}").text
+            assert "Tipe Punggung Satu" in before_page
+            assert "Tipe Punggung dan Kaki" not in before_page
+            before_api = public.get(f"/api/v1/venues/{info['venue_id']}/spots").json()
+            spot_payload = next(s for s in before_api["spots"] if s["slug"] == info["spot_slug"])
+            assert [p["id"] for p in spot_payload["placements"]] == [info["placement_id"]]
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            detail = admin.get(f"/admin/usulan/{change_id}")
+            assert detail.status_code == 200
+            assert "Tipe Punggung Satu" in detail.text
+            assert "2026-11-10" in detail.text
+            response = admin.post(
+                f"/admin/usulan/{change_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "approve",
+                    "review_note": "Penggantian sesuai laporan lapangan.",
+                },
+                follow_redirects=True,
+            )
+            assert "data publik diperbarui" in response.text
+
+        with SessionLocal() as db:
+            old_placement = db.get(models.Placement, info["placement_id"])
+            assert old_placement.effective_to == date(2026, 11, 10)
+            spot = db.get(models.Spot, info["spot_id"])
+            active = services.active_placements(spot)
+            assert len(active) == 1
+            new_placement = active[0]
+            assert new_placement.id != old_placement.id
+            assert new_placement.brand_id == replacement_brand_id
+            assert new_placement.chair_type_id == replacement_type_id
+            assert new_placement.effective_from == date(2026, 11, 10)
+            assert new_placement.quantity == 3
+            assert new_placement.price_idr == 20000
+            assert new_placement.duration_minutes == 20
+            assert set(new_placement.payment_codes) == {"qris", "uang_tunai"}
+            assert new_placement.operator.name == "Operator Pengganti Uji"
+            events = list(
+                db.scalars(
+                    select(models.PublicChangeEvent).where(
+                        models.PublicChangeEvent.spot_id == info["spot_id"]
+                    )
+                ).all()
+            )
+            assert len(events) == 1
+            assert events[0].effective_date == date(2026, 11, 10)
+            assert events[0].change_request_id == change_id
+            new_placement_id = new_placement.id
+            change = db.get(models.ChangeRequest, change_id)
+            assert change.status == "approved"
+            assert change.applied_spot_id == info["spot_id"]
+
+        with TestClient(app) as public:
+            after_page = public.get(f"/venue/{info['venue_slug']}/titik/{info['spot_slug']}").text
+            assert "Tipe Punggung Satu" not in after_page
+            assert "Tipe Punggung dan Kaki" in after_page
+            after_api = public.get(f"/api/v1/venues/{info['venue_id']}/spots").json()
+            spot_payload = next(s for s in after_api["spots"] if s["slug"] == info["spot_slug"])
+            assert [p["id"] for p in spot_payload["placements"]] == [new_placement_id]
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_placement_close_requires_approval_before_public_hides_it():
+    info = _create_spot_with_placement("tutup-penempatan")
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            response = petugas.post(
+                f"/internal/penempatan/{info['placement_id']}/usulkan",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "close",
+                    "effective_to": "2026-11-15",
+                    "notes": "Kursi sudah tidak ada di lokasi.",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in response.text
+
+        with SessionLocal() as db:
+            assert db.get(models.Placement, info["placement_id"]).effective_to is None
+            change = db.scalar(
+                select(models.ChangeRequest).where(
+                    models.ChangeRequest.target_spot_id == info["spot_id"]
+                )
+            )
+            assert change.kind == "placement_close"
+            change_id = change.id
+
+        with TestClient(app) as public:
+            page = public.get(f"/venue/{info['venue_slug']}/titik/{info['spot_slug']}").text
+            assert "Tipe Punggung Satu" in page
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            response = admin.post(
+                f"/admin/usulan/{change_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "approve",
+                    "review_note": "Sesuai laporan petugas.",
+                },
+                follow_redirects=True,
+            )
+            assert "data publik diperbarui" in response.text
+
+        with SessionLocal() as db:
+            placement = db.get(models.Placement, info["placement_id"])
+            assert placement.effective_to == date(2026, 11, 15)
+            spot = db.get(models.Spot, info["spot_id"])
+            assert services.active_placements(spot) == []
+            event = db.scalar(
+                select(models.PublicChangeEvent).where(
+                    models.PublicChangeEvent.spot_id == info["spot_id"]
+                )
+            )
+            assert event is not None
+            assert event.event_type == "placement_closed"
+            assert event.effective_date == date(2026, 11, 15)
+
+        with TestClient(app) as public:
+            page = public.get(f"/venue/{info['venue_slug']}/titik/{info['spot_slug']}").text
+            assert "Belum ada penempatan kursi yang berlaku" in page
+            assert "Tipe Punggung Satu" not in page
+            api = public.get(f"/api/v1/venues/{info['venue_id']}/spots").json()
+            spot_payload = next(s for s in api["spots"] if s["slug"] == info["spot_slug"])
+            assert spot_payload["placements"] == []
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_placement_proposal_rejects_invalid_dates_and_ended_placements():
+    info = _create_spot_with_placement("validasi-penempatan")
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            url = f"/internal/penempatan/{info['placement_id']}/usulkan"
+            form = petugas.get(url)
+            assert form.status_code == 200
+
+            invalid_date = petugas.post(
+                url,
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "close",
+                    "effective_to": "bukan-tanggal",
+                },
+            )
+            assert invalid_date.status_code == 400
+            assert "Tanggal berakhir" in invalid_date.text
+
+            before_start = petugas.post(
+                url,
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "close",
+                    "effective_to": "2026-10-31",
+                },
+            )
+            assert before_start.status_code == 400
+            assert "sebelum tanggal mulai" in before_start.text
+
+            invalid_action = petugas.post(
+                url,
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "hapus",
+                    "effective_to": "2026-11-20",
+                },
+            )
+            assert invalid_action.status_code == 400
+            assert "tidak dikenali" in invalid_action.text
+
+            with SessionLocal() as db:
+                assert (
+                    db.scalars(
+                        select(models.ChangeRequest).where(
+                            models.ChangeRequest.target_spot_id == info["spot_id"]
+                        )
+                    ).all()
+                    == []
+                )
+                placement = db.get(models.Placement, info["placement_id"])
+                placement.effective_to = date(2026, 11, 5)
+                db.commit()
+
+            ended = petugas.post(
+                url,
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "close",
+                    "effective_to": "2026-11-20",
+                },
+            )
+            assert ended.status_code == 400
+            assert "sudah berakhir" in ended.text
+            assert petugas.get(url).status_code == 404
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_admin_cannot_approve_invalid_or_own_placement_proposal():
+    info = _create_spot_with_placement("admin-tolak-penempatan")
+    try:
+        with SessionLocal() as db:
+            admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+            petugas = db.scalar(
+                select(models.User).where(models.User.email == "petugas@example.com")
+            )
+            invalid = models.ChangeRequest(
+                submitter_id=petugas.id,
+                kind="placement_close",
+                target_spot_id=info["spot_id"],
+                payload_json=json.dumps(
+                    {
+                        "placement_id": info["placement_id"],
+                        "action": "close",
+                        "effective_to": "2026-10-31",
+                    }
+                ),
+                status="submitted",
+            )
+            own = models.ChangeRequest(
+                submitter_id=admin.id,
+                kind="placement_close",
+                target_spot_id=info["spot_id"],
+                payload_json=json.dumps(
+                    {
+                        "placement_id": info["placement_id"],
+                        "action": "close",
+                        "effective_to": "2026-11-20",
+                    }
+                ),
+                status="submitted",
+            )
+            db.add_all([invalid, own])
+            db.commit()
+            invalid_id, own_id = invalid.id, own.id
+
+        with TestClient(app) as admin_client:
+            login(admin_client, "admin@example.com", "Admin123!")
+            rejected = admin_client.post(
+                f"/admin/usulan/{invalid_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin_client),
+                    "action": "approve",
+                    "review_note": "Coba setujui data tidak valid.",
+                },
+                follow_redirects=True,
+            )
+            assert "belum dapat diterapkan" in rejected.text
+
+            self_review = admin_client.post(
+                f"/admin/usulan/{own_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin_client),
+                    "action": "approve",
+                    "review_note": "Coba periksa sendiri.",
+                },
+                follow_redirects=True,
+            )
+            assert "tidak dapat memeriksa usulannya sendiri" in self_review.text
+
+        with SessionLocal() as db:
+            placement = db.get(models.Placement, info["placement_id"])
+            assert placement.effective_to is None
+            assert db.get(models.ChangeRequest, invalid_id).status == "submitted"
+            assert db.get(models.ChangeRequest, own_id).status == "submitted"
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_admin_lists_ended_placements_and_csv_export_omits_them():
+    info = _create_spot_with_placement("daftar-berakhir")
+    try:
+        with SessionLocal() as db:
+            placement = db.get(models.Placement, info["placement_id"])
+            placement.effective_to = date(2026, 11, 20)
+            db.commit()
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            page = admin.get("/admin")
+            assert page.status_code == 200
+            assert "Penempatan berakhir" in page.text
+            assert info["spot_name"] in page.text
+            assert info["venue_name"] in page.text
+            assert "20-11-2026" in page.text
+
+            csv_body = admin.get("/admin/export/spots.csv").content.decode("utf-8-sig")
+            assert info["spot_name"] not in csv_body
+            assert info["spot_slug"] not in csv_body
+    finally:
+        _delete_test_spot(info["spot_id"])

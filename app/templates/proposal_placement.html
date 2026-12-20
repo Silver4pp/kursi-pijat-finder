@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Usulkan Perubahan Penempatan{% endblock %}
+{% block content %}
+<section class="page-head narrow">
+  <a class="back-link" href="/internal">Kembali ke ruang petugas</a>
+  <h1>Usulkan penutupan atau penggantian penempatan</h1>
+  <p>{{ venue.name }} · Lantai {{ spot.floor }} · {{ spot.name }}. Penempatan {{ placement.brand.name if placement.brand else 'merk belum terkonfirmasi' }} · {{ placement.chair_type.name if placement.chair_type else 'tipe belum terkonfirmasi' }} berlaku sejak {{ placement.effective_from.strftime('%d-%m-%Y') if placement.effective_from else '-' }}. Data publik tidak berubah sebelum admin menyetujui usulan ini.</p>
+</section>
+<form method="post" action="/internal/penempatan/{{ placement.id }}/usulkan" class="form-sheet narrow">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <fieldset><legend>Penutupan penempatan</legend>
+    <div class="form-grid">
+      <label><span>Tanggal berakhir</span><input type="date" name="effective_to" value="{{ today.isoformat() }}" required></label>
+    </div>
+    <fieldset><legend>Jenis usulan</legend>
+      <label class="check-card"><input type="radio" name="action" value="close" checked> Tutup penempatan tanpa pengganti.</label>
+      <label class="check-card"><input type="radio" name="action" value="replace"> Ganti dengan penempatan kursi baru pada tanggal berakhir.</label>
+    </fieldset>
+    <label><span>Catatan</span><textarea name="notes" rows="3" placeholder="Jelaskan alasan penutupan atau penggantian"></textarea></label>
+  </fieldset>
+
+  <fieldset><legend>Penempatan pengganti (bila memilih ganti)</legend>
+    <div class="form-grid">
+      <label><span>Merk terdaftar</span><select name="brand_id"><option value="">Belum pasti atau isi nama baru</option>{% for brand in brands %}<option value="{{ brand.id }}">{{ brand.name }}</option>{% endfor %}</select></label>
+      <label><span>Nama merk baru atau yang terlihat</span><input name="brand_name"></label>
+      <label><span>Tipe terdaftar</span><select name="chair_type_id"><option value="">Belum pasti atau isi nama baru</option>{% for item in chair_types %}<option value="{{ item.id }}">{{ item.brand.name }} · {{ item.name }}</option>{% endfor %}</select></label>
+      <label><span>Nama tipe baru atau yang terlihat</span><input name="chair_type_name"></label>
+      <label><span>Operator</span><input name="operator_name"></label>
+      <label><span>Jumlah terkonfirmasi</span><input type="number" min="1" name="quantity" placeholder="Kosongkan bila belum terhitung"></label>
+      <label><span>Dasar jumlah</span><select name="quantity_basis"><option value="">Belum terhitung</option><option value="foto">Foto</option><option value="kunjungan">Kunjungan</option><option value="konfirmasi_venue">Konfirmasi pengelola gedung</option><option value="konfirmasi_operator">Konfirmasi operator</option></select></label>
+      <label><span>Jenis biaya</span><select name="cost_type">{% for code,label in cost_labels.items() %}<option value="{{ code }}">{{ label }}</option>{% endfor %}</select></label>
+      <label><span>Tipe tarif</span><select name="tariff_type"><option value="">Tidak diketahui</option><option value="paket_tetap">Paket tetap</option><option value="pilihan_durasi">Pilihan durasi</option><option value="per_menit">Per menit</option><option value="lainnya">Lainnya</option></select></label>
+      <label><span>Harga rupiah</span><input type="number" min="0" name="price_idr"></label>
+      <label><span>Durasi menit</span><input type="number" min="1" name="duration_minutes"></label>
+    </div>
+    <label class="check-row"><input type="checkbox" name="price_is_starting_from" value="1"> Harga adalah harga mulai</label>
+    <p class="label-title">Pembayaran yang terlihat</p>
+    <div class="choice-grid">{% for code,label in payment_labels.items() %}<label class="check-card"><input type="checkbox" name="payment_methods" value="{{ code }}"> {{ label }}</label>{% endfor %}</div>
+  </fieldset>
+  <button class="button primary" type="submit">Kirim usulan penempatan</button>
+</form>
+{% endblock %}

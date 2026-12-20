@@ -179,7 +179,11 @@ def api_suggest(q: str = "", db: Session = Depends(get_db)):
 
 @router.get("/venue/{venue_slug}")
 def venue_detail(venue_slug: str, request: Request, db: Session = Depends(get_db)):
-    venue = db.scalar(select(models.Venue).where(models.Venue.slug == venue_slug))
+    venue = db.scalar(
+        select(models.Venue)
+        .where(models.Venue.slug == venue_slug)
+        .options(selectinload(models.Venue.spots).selectinload(models.Spot.access_groups))
+    )
     if not venue or not venue.is_published:
         raise HTTPException(404, "Venue tidak ditemukan")
     spots = [
@@ -194,6 +198,18 @@ def spot_detail(venue_slug: str, spot_slug: str, request: Request, db: Session =
         select(models.Spot)
         .join(models.Venue)
         .where(models.Venue.slug == venue_slug, models.Spot.slug == spot_slug)
+        .options(
+            selectinload(models.Spot.venue),
+            selectinload(models.Spot.access_groups),
+            selectinload(models.Spot.photos),
+            selectinload(models.Spot.public_events),
+            selectinload(models.Spot.placements).selectinload(models.Placement.brand),
+            selectinload(models.Spot.placements)
+            .selectinload(models.Placement.chair_type)
+            .selectinload(models.ChairType.body_areas)
+            .selectinload(models.ChairTypeBodyArea.body_area),
+            selectinload(models.Spot.placements).selectinload(models.Placement.operator),
+        )
     )
     if not spot or not spot.is_published or not spot.venue.is_published:
         raise HTTPException(404, "Titik tidak ditemukan")
@@ -249,13 +265,23 @@ def serve_photo(photo_id: str, request: Request, db: Session = Depends(get_db)):
 
 @router.get("/merk")
 def brands_page(request: Request, db: Session = Depends(get_db)):
-    brands = list(db.scalars(select(models.Brand).order_by(models.Brand.name)).all())
-    summaries = {}
-    for brand in brands:
-        summaries[brand.id] = {
-            chair_type.id: services.rating_summary_for_type(db, chair_type)
-            for chair_type in brand.chair_types
-        }
+    brands = list(
+        db.scalars(
+            select(models.Brand)
+            .options(
+                selectinload(models.Brand.chair_types)
+                .selectinload(models.ChairType.body_areas)
+                .selectinload(models.ChairTypeBodyArea.body_area)
+            )
+            .order_by(models.Brand.name)
+        ).all()
+    )
+    chair_types = [chair_type for brand in brands for chair_type in brand.chair_types]
+    by_type = services.rating_summaries_for_types(db, chair_types)
+    summaries = {
+        brand.id: {chair_type.id: by_type[chair_type.id] for chair_type in brand.chair_types}
+        for brand in brands
+    }
     return render(request, "brands.html", {"brands": brands, "summaries": summaries}, db)
 
 
@@ -265,6 +291,20 @@ def type_page(brand_slug: str, type_slug: str, request: Request, db: Session = D
         select(models.ChairType)
         .join(models.Brand)
         .where(models.Brand.slug == brand_slug, models.ChairType.slug == type_slug)
+        .options(
+            selectinload(models.ChairType.brand),
+            selectinload(models.ChairType.body_areas).selectinload(
+                models.ChairTypeBodyArea.body_area
+            ),
+            selectinload(models.ChairType.placements).selectinload(models.Placement.brand),
+            selectinload(models.ChairType.placements).selectinload(models.Placement.operator),
+            selectinload(models.ChairType.placements)
+            .selectinload(models.Placement.spot)
+            .selectinload(models.Spot.venue),
+            selectinload(models.ChairType.placements)
+            .selectinload(models.Placement.spot)
+            .selectinload(models.Spot.access_groups),
+        )
     )
     if not chair_type:
         raise HTTPException(404, "Tipe kursi tidak ditemukan")

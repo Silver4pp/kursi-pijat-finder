@@ -141,6 +141,17 @@ SCHEMA_MIGRATIONS = {
         "CREATE INDEX IF NOT EXISTS ix_change_requests_status ON change_requests (status)",
         "CREATE INDEX IF NOT EXISTS ix_rating_versions_status ON rating_versions (status)",
     ),
+    "0002_query_indexes": (
+        "CREATE INDEX IF NOT EXISTS ix_placements_publication"
+        " ON placements (chair_type_id, is_published, effective_to)",
+        "CREATE INDEX IF NOT EXISTS ix_change_requests_status_created"
+        " ON change_requests (status, created_at, id)",
+        "CREATE INDEX IF NOT EXISTS ix_rating_versions_status_created"
+        " ON rating_versions (status, created_at, id)",
+        "CREATE INDEX IF NOT EXISTS ix_sessions_expires_at ON sessions (expires_at)",
+        "CREATE INDEX IF NOT EXISTS ix_anonymous_subjects_last_seen"
+        " ON anonymous_subjects (last_seen_at)",
+    ),
 }
 
 

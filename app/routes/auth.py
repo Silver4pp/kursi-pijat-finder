@@ -1,7 +1,5 @@
 """Authentication: login, registration, logout."""
 
-import re
-
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
@@ -10,7 +8,15 @@ from sqlalchemy.orm import Session
 
 from .. import config, models
 from ..db import get_db
-from ..security import hash_password, new_token, session_expiry, token_hash, verify_password
+from ..security import (
+    MIN_PASSWORD_LENGTH,
+    hash_password,
+    new_token,
+    session_expiry,
+    token_hash,
+    validate_password,
+    verify_password,
+)
 from ..web import (
     CSRF_COOKIE,
     SESSION_COOKIE,
@@ -107,22 +113,20 @@ async def register(request: Request, db: Session = Depends(get_db)):
     email = str(form.get("email") or "").strip().lower()
     password = str(form.get("password") or "")
     confirm = str(form.get("confirm") or "")
-    if len(name) < 2 or "@" not in email or len(password) < 8:
+    if len(name) < 2 or "@" not in email or len(password) < MIN_PASSWORD_LENGTH:
         return render(
             request,
             "register.html",
-            {"error": "Nama wajib diisi, email harus valid, dan kata sandi minimal 8 karakter."},
+            {
+                "error": "Nama wajib diisi, email harus valid, dan kata sandi minimal "
+                f"{MIN_PASSWORD_LENGTH} karakter."
+            },
             db,
             400,
         )
-    if not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
-        return render(
-            request,
-            "register.html",
-            {"error": "Kata sandi harus mengandung huruf dan angka."},
-            db,
-            400,
-        )
+    password_error = validate_password(password)
+    if password_error:
+        return render(request, "register.html", {"error": password_error}, db, 400)
     if password != confirm:
         return render(
             request, "register.html", {"error": "Konfirmasi kata sandi tidak sama."}, db, 400
