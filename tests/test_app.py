@@ -990,6 +990,246 @@ def _count_selects_for_path(client: TestClient, path: str) -> int:
     return len(_capture_selects_for_path(client, path))
 
 
+def test_home_page_query_count_does_not_grow_per_placement():
+    placement_ids: list[str] = []
+    brand_id = chair_type_id = operator_id = None
+    with TestClient(app) as client:
+        baseline = _count_selects_for_path(client, "/")
+        with SessionLocal() as db:
+            spot = db.scalar(select(models.Spot).where(models.Spot.slug == "dekat-eskalator-timur"))
+            brand = models.Brand(name="Merk Uji Home", slug="merk-uji-home")
+            chair_type = models.ChairType(brand=brand, name="Tipe Uji Home", slug="tipe-uji-home")
+            operator = models.Operator(name="Operator Uji Home")
+            db.add_all([brand, chair_type, operator])
+            db.flush()
+            brand_id, chair_type_id, operator_id = brand.id, chair_type.id, operator.id
+            for _ in range(3):
+                placement = models.Placement(
+                    spot_id=spot.id,
+                    brand_id=brand.id,
+                    chair_type_id=chair_type.id,
+                    operator_id=operator.id,
+                    is_published=True,
+                )
+                db.add(placement)
+                db.flush()
+                placement_ids.append(placement.id)
+            db.commit()
+        try:
+            expanded = _count_selects_for_path(client, "/")
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                for placement_id in placement_ids:
+                    placement = db.get(models.Placement, placement_id)
+                    if placement:
+                        db.delete(placement)
+                db.flush()
+                chair_type = db.get(models.ChairType, chair_type_id)
+                if chair_type:
+                    db.delete(chair_type)
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                operator = db.get(models.Operator, operator_id)
+                if operator:
+                    db.delete(operator)
+                db.commit()
+
+
+def test_admin_csv_export_query_count_does_not_grow_per_placement():
+    placement_ids: list[str] = []
+    brand_id = chair_type_id = operator_id = None
+    with TestClient(app) as admin:
+        login(admin, "admin@example.com", "Admin123!")
+        baseline = _count_selects_for_path(admin, "/admin/export/spots.csv")
+        with SessionLocal() as db:
+            spot = db.scalar(select(models.Spot).where(models.Spot.slug == "dekat-eskalator-timur"))
+            brand = models.Brand(name="Merk Uji CSV", slug="merk-uji-csv")
+            chair_type = models.ChairType(brand=brand, name="Tipe Uji CSV", slug="tipe-uji-csv")
+            operator = models.Operator(name="Operator Uji CSV")
+            db.add_all([brand, chair_type, operator])
+            db.flush()
+            brand_id, chair_type_id, operator_id = brand.id, chair_type.id, operator.id
+            for _ in range(3):
+                placement = models.Placement(
+                    spot_id=spot.id,
+                    brand_id=brand.id,
+                    chair_type_id=chair_type.id,
+                    operator_id=operator.id,
+                    is_published=True,
+                )
+                db.add(placement)
+                db.flush()
+                placement_ids.append(placement.id)
+            db.commit()
+        try:
+            expanded = _count_selects_for_path(admin, "/admin/export/spots.csv")
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                for placement_id in placement_ids:
+                    placement = db.get(models.Placement, placement_id)
+                    if placement:
+                        db.delete(placement)
+                db.flush()
+                chair_type = db.get(models.ChairType, chair_type_id)
+                if chair_type:
+                    db.delete(chair_type)
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                operator = db.get(models.Operator, operator_id)
+                if operator:
+                    db.delete(operator)
+                db.commit()
+
+
+def test_my_ratings_query_count_does_not_grow_per_rating():
+    placement_ids: list[str] = []
+    rating_ids: list[str] = []
+    brand_id = chair_type_id = None
+
+    def add_rating(db, user_id, spot_id, brand_id, chair_type_id):
+        placement = models.Placement(
+            spot_id=spot_id,
+            brand_id=brand_id,
+            chair_type_id=chair_type_id,
+            is_published=True,
+        )
+        db.add(placement)
+        db.flush()
+        placement_ids.append(placement.id)
+        rating = models.Rating(placement_id=placement.id, user_id=user_id)
+        version = models.RatingVersion(version_no=1, usage_date=date.today(), status="approved")
+        rating.versions.append(version)
+        db.add(rating)
+        db.flush()
+        rating.active_version_id = version.id
+        rating_ids.append(rating.id)
+
+    with TestClient(app) as client:
+        login(client, "user@example.com", "User123!")
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
+            spot = db.scalar(select(models.Spot).where(models.Spot.slug == "dekat-eskalator-timur"))
+            brand = models.Brand(name="Merk Uji Rating", slug="merk-uji-rating")
+            chair_type = models.ChairType(
+                brand=brand, name="Tipe Uji Rating", slug="tipe-uji-rating"
+            )
+            db.add_all([brand, chair_type])
+            db.flush()
+            brand_id, chair_type_id = brand.id, chair_type.id
+            add_rating(db, user.id, spot.id, brand.id, chair_type.id)
+            db.commit()
+        baseline = _count_selects_for_path(client, "/akun/rating-saya")
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
+            spot = db.scalar(select(models.Spot).where(models.Spot.slug == "dekat-eskalator-timur"))
+            for _ in range(2):
+                add_rating(db, user.id, spot.id, brand_id, chair_type_id)
+            db.commit()
+        try:
+            expanded_statements = _capture_selects_for_path(client, "/akun/rating-saya")
+            assert len(expanded_statements) == baseline, "\n---\n".join(expanded_statements)
+        finally:
+            with SessionLocal() as db:
+                for rating_id in rating_ids:
+                    rating = db.get(models.Rating, rating_id)
+                    if rating:
+                        db.delete(rating)
+                db.flush()
+                for placement_id in placement_ids:
+                    placement = db.get(models.Placement, placement_id)
+                    if placement:
+                        db.delete(placement)
+                db.flush()
+                chair_type = db.get(models.ChairType, chair_type_id)
+                if chair_type:
+                    db.delete(chair_type)
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                db.commit()
+
+
+def test_admin_types_query_count_does_not_grow_per_type():
+    brand_id = chair_type_id = None
+    with TestClient(app) as admin:
+        login(admin, "admin@example.com", "Admin123!")
+        baseline = _count_selects_for_path(admin, "/admin/master-tipe")
+        with SessionLocal() as db:
+            brand = models.Brand(name="Merk Uji Tipe", slug="merk-uji-tipe")
+            chair_type = models.ChairType(
+                brand=brand, name="Tipe Uji Daftar", slug="tipe-uji-daftar"
+            )
+            area = db.scalar(select(models.BodyArea).order_by(models.BodyArea.sort_order))
+            db.add_all([brand, chair_type])
+            db.flush()
+            db.add(
+                models.ChairTypeBodyArea(
+                    chair_type_id=chair_type.id,
+                    body_area_id=area.id,
+                    support_status="didukung",
+                )
+            )
+            db.commit()
+            brand_id, chair_type_id = brand.id, chair_type.id
+        try:
+            expanded = _count_selects_for_path(admin, "/admin/master-tipe")
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                chair_type = db.get(models.ChairType, chair_type_id)
+                if chair_type:
+                    db.delete(chair_type)
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                db.commit()
+
+
+def test_admin_type_edit_query_count_does_not_grow_per_body_area():
+    chair_type_id = mapping_id = area_id = None
+    with TestClient(app) as admin:
+        login(admin, "admin@example.com", "Admin123!")
+        with SessionLocal() as db:
+            brand = db.scalar(select(models.Brand).where(models.Brand.slug == "merk-aruna-contoh"))
+            chair_type = db.scalar(
+                select(models.ChairType).where(
+                    models.ChairType.brand_id == brand.id,
+                    models.ChairType.slug == "tipe-punggung-satu",
+                )
+            )
+            chair_type_id = chair_type.id
+        path = f"/admin/master-tipe/{chair_type_id}"
+        baseline = _count_selects_for_path(admin, path)
+        with SessionLocal() as db:
+            area = models.BodyArea(code="area_uji_edit", label="Area Uji Edit", sort_order=99)
+            db.add(area)
+            db.flush()
+            mapping = models.ChairTypeBodyArea(
+                chair_type_id=chair_type_id,
+                body_area_id=area.id,
+                support_status="didukung",
+            )
+            db.add(mapping)
+            db.commit()
+            mapping_id, area_id = mapping.id, area.id
+        try:
+            expanded = _count_selects_for_path(admin, path)
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+                if mapping:
+                    db.delete(mapping)
+                area = db.get(models.BodyArea, area_id)
+                if area:
+                    db.delete(area)
+                db.commit()
+
+
 def test_type_page_query_count_does_not_grow_per_placement():
     path = "/merk/merk-aruna-contoh/tipe-punggung-satu"
     placement_ids: list[str] = []

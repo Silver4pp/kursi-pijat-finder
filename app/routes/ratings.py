@@ -5,7 +5,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .. import config, models, services
 from ..db import get_db
@@ -298,6 +298,14 @@ def my_ratings(request: Request, db: Session = Depends(get_db)):
         db.scalars(
             select(models.Rating)
             .where(models.Rating.user_id == user.id)
+            .options(
+                selectinload(models.Rating.placement).selectinload(models.Placement.brand),
+                selectinload(models.Rating.placement).selectinload(models.Placement.chair_type),
+                selectinload(models.Rating.placement)
+                .selectinload(models.Placement.spot)
+                .selectinload(models.Spot.venue),
+                selectinload(models.Rating.versions),
+            )
             .order_by(models.Rating.updated_at.desc())
         ).all()
     )

@@ -734,7 +734,9 @@ def filter_spots(db: Session, params: dict) -> SearchResult:
         )
         .options(
             selectinload(models.Spot.venue),
-            selectinload(models.Spot.placements),
+            selectinload(models.Spot.placements).selectinload(models.Placement.brand),
+            selectinload(models.Spot.placements).selectinload(models.Placement.chair_type),
+            selectinload(models.Spot.placements).selectinload(models.Placement.operator),
             selectinload(models.Spot.access_groups),
         )
         # Deterministic order: pagination slices this list, and neither SQLite

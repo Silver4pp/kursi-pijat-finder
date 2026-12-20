@@ -401,7 +401,9 @@ def admin_export_spots_csv(request: Request, db: Session = Depends(get_db)):
             .join(models.Venue)
             .options(
                 selectinload(models.Spot.venue),
-                selectinload(models.Spot.placements),
+                selectinload(models.Spot.placements).selectinload(models.Placement.brand),
+                selectinload(models.Spot.placements).selectinload(models.Placement.chair_type),
+                selectinload(models.Spot.placements).selectinload(models.Placement.operator),
                 selectinload(models.Spot.access_groups),
             )
             .order_by(models.Venue.name, models.Spot.floor, models.Spot.name)
@@ -483,7 +485,18 @@ def admin_types(request: Request, db: Session = Depends(get_db)):
     user, response = require_user(request, db, roles={"admin"})
     if response:
         return response
-    chair_types = list(db.scalars(select(models.ChairType).order_by(models.ChairType.name)).all())
+    chair_types = list(
+        db.scalars(
+            select(models.ChairType)
+            .options(
+                selectinload(models.ChairType.brand),
+                selectinload(models.ChairType.body_areas).selectinload(
+                    models.ChairTypeBodyArea.body_area
+                ),
+            )
+            .order_by(models.ChairType.name)
+        ).all()
+    )
     return render(request, "admin_types.html", {"chair_types": chair_types}, db)
 
 
@@ -492,7 +505,16 @@ def admin_type_edit(chair_type_id: str, request: Request, db: Session = Depends(
     user, response = require_user(request, db, roles={"admin"})
     if response:
         return response
-    chair_type = db.get(models.ChairType, chair_type_id)
+    chair_type = db.scalar(
+        select(models.ChairType)
+        .where(models.ChairType.id == chair_type_id)
+        .options(
+            selectinload(models.ChairType.brand),
+            selectinload(models.ChairType.body_areas).selectinload(
+                models.ChairTypeBodyArea.body_area
+            ),
+        )
+    )
     if not chair_type:
         raise HTTPException(404, "Tipe tidak ditemukan")
     return render(
