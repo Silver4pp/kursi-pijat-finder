@@ -42,6 +42,21 @@ def find_rating_for_subject(db, placement_id, user, anon_subject):
     return None
 
 
+def _load_placement(db: Session, placement_id: str) -> models.Placement | None:
+    """Load a placement with the relations needed by the rating page."""
+    return db.scalar(
+        select(models.Placement)
+        .where(models.Placement.id == placement_id)
+        .options(
+            selectinload(models.Placement.brand),
+            selectinload(models.Placement.chair_type)
+            .selectinload(models.ChairType.body_areas)
+            .selectinload(models.ChairTypeBodyArea.body_area),
+            selectinload(models.Placement.spot).selectinload(models.Spot.venue),
+        )
+    )
+
+
 def render_rating_page(request: Request, db: Session, placement, *, error=None, submitted=None):
     user = get_current_user(request, db)
     anon_subject, _ = get_anon_subject(request, db, create=False)
@@ -71,7 +86,7 @@ def render_rating_page(request: Request, db: Session, placement, *, error=None, 
 
 @router.get("/nilai/{placement_id}")
 def rating_page(placement_id: str, request: Request, db: Session = Depends(get_db)):
-    placement = db.get(models.Placement, placement_id)
+    placement = _load_placement(db, placement_id)
     if (
         not placement
         or not placement.is_published
@@ -125,7 +140,7 @@ async def parse_rating_scores(request: Request, placement: models.Placement):
 
 @router.post("/nilai/{placement_id}")
 async def submit_rating(placement_id: str, request: Request, db: Session = Depends(get_db)):
-    placement = db.get(models.Placement, placement_id)
+    placement = _load_placement(db, placement_id)
     if (
         not placement
         or not placement.is_published
@@ -201,9 +216,10 @@ async def correct_rating(rating_id: str, request: Request, db: Session = Depends
     )
     if not owns:
         raise HTTPException(403, "Rating ini bukan milik Anda")
-    placement = rating.placement
+    placement = _load_placement(db, rating.placement_id)
     if (
-        not placement.is_published
+        not placement
+        or not placement.is_published
         or not placement.spot.is_published
         or not placement.spot.venue.is_published
     ):

@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .. import models, services
 from ..db import get_db
@@ -172,7 +172,11 @@ def admin_change_detail(change_request_id: str, request: Request, db: Session = 
     user, response = require_user(request, db, roles={"admin"})
     if response:
         return response
-    item = db.get(models.ChangeRequest, change_request_id)
+    item = db.scalar(
+        select(models.ChangeRequest)
+        .where(models.ChangeRequest.id == change_request_id)
+        .options(joinedload(models.ChangeRequest.submitter))
+    )
     if not item:
         raise HTTPException(404, "Usulan tidak ditemukan")
     payload = json.loads(item.payload_json)

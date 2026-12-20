@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import models
@@ -721,9 +721,12 @@ class SearchResult:
         return self.distances.get(spot.venue_id)
 
 
-def filter_spots(db: Session, params: dict) -> SearchResult:
-    # City, category, and existence filters run in SQL; the remaining filters
-    # operate on placement payloads and stay in Python for exact semantics.
+def filter_spots(db: Session, params: dict, *, venue_id: str | None = None) -> SearchResult:
+    # City, category, venue, access, brand, and existence filters run in SQL;
+    # the remaining filters operate on placement payloads and stay in Python
+    # for exact semantics.
+    access_filter = params.get("access") or ""
+    brand_filter = params.get("brand_id") or ""
     stmt = (
         select(models.Spot)
         .join(models.Venue)
@@ -735,7 +738,10 @@ def filter_spots(db: Session, params: dict) -> SearchResult:
         .options(
             selectinload(models.Spot.venue),
             selectinload(models.Spot.placements).selectinload(models.Placement.brand),
-            selectinload(models.Spot.placements).selectinload(models.Placement.chair_type),
+            selectinload(models.Spot.placements)
+            .selectinload(models.Placement.chair_type)
+            .selectinload(models.ChairType.body_areas)
+            .selectinload(models.ChairTypeBodyArea.body_area),
             selectinload(models.Spot.placements).selectinload(models.Placement.operator),
             selectinload(models.Spot.access_groups),
         )
@@ -748,14 +754,27 @@ def filter_spots(db: Session, params: dict) -> SearchResult:
             models.Spot.id,
         )
     )
+    if venue_id:
+        stmt = stmt.where(models.Spot.venue_id == venue_id)
     if params.get("city"):
         stmt = stmt.where(models.Venue.admin_city == params["city"])
     if params.get("category"):
         stmt = stmt.where(models.Venue.category == params["category"])
+    if access_filter:
+        stmt = stmt.where(models.Spot.access_groups.any(models.AccessGroup.code == access_filter))
+    if brand_filter:
+        stmt = stmt.where(
+            models.Spot.placements.any(
+                and_(
+                    models.Placement.brand_id == brand_filter,
+                    models.Placement.is_published.is_(True),
+                    models.Placement.effective_to.is_(None),
+                )
+            )
+        )
     spots = list(db.scalars(stmt).unique().all())
 
     q = (params.get("q") or "").strip().lower()
-    access_filter = params.get("access") or ""
     include_unknown_qty = params.get("include_unknown_qty") in {"1", "on", "true", True}
     min_qty_raw = params.get("min_qty")
     try:
@@ -789,10 +808,10 @@ def filter_spots(db: Session, params: dict) -> SearchResult:
         matching_placements = [
             p
             for p in placements
-            if (not params.get("brand_id") or p.brand_id == params["brand_id"])
+            if (not brand_filter or p.brand_id == brand_filter)
             and (not params.get("payment") or params["payment"] in p.payment_codes)
         ]
-        if (params.get("brand_id") or params.get("payment")) and not matching_placements:
+        if (brand_filter or params.get("payment")) and not matching_placements:
             continue
         if access_filter and access_filter not in spot.access_codes:
             continue

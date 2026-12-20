@@ -13,7 +13,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from PIL import Image
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from . import config, models, services
 from .security import SlidingWindowLimiter, new_token, token_hash
@@ -96,8 +96,16 @@ def get_current_user(request: Request, db: Session):
     raw = request.cookies.get(SESSION_COOKIE)
     if not raw:
         return None
-    session = db.scalar(select(models.Session).where(models.Session.token_hash == token_hash(raw)))
+    cached = getattr(request.state, "kpf_current_user", None)
+    if cached is not None and cached[0] == raw:
+        return cached[1]
+    session = db.scalar(
+        select(models.Session)
+        .where(models.Session.token_hash == token_hash(raw))
+        .options(joinedload(models.Session.user))
+    )
     if not session:
+        request.state.kpf_current_user = (raw, None)
         return None
     expires = session.expires_at
     if expires.tzinfo is None:
@@ -105,9 +113,12 @@ def get_current_user(request: Request, db: Session):
     if expires < datetime.now(UTC):
         db.delete(session)
         db.commit()
+        request.state.kpf_current_user = (raw, None)
         return None
     if not session.user.is_active:
+        request.state.kpf_current_user = (raw, None)
         return None
+    request.state.kpf_current_user = (raw, session.user)
     return session.user
 
 

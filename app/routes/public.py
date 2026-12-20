@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from .. import models, services
@@ -100,8 +100,8 @@ def api_venue_spots(venue_id: str, request: Request, db: Session = Depends(get_d
     if not venue or not venue.is_published:
         raise HTTPException(404, "Venue tidak ditemukan")
     params = dict(request.query_params)
-    result = services.filter_spots(db, params)
-    venue_spots = [spot for spot in result.spots if spot.venue_id == venue.id]
+    result = services.filter_spots(db, params, venue_id=venue.id)
+    venue_spots = result.spots
     return {
         "venue": {"id": venue.id, "name": venue.name, "slug": venue.slug},
         "spots": [services.serialize_spot(spot) for spot in venue_spots],
@@ -134,17 +134,18 @@ def api_suggest(q: str = "", db: Session = Depends(get_db)):
                 models.Venue.is_published.is_(True),
                 models.Spot.existence_status == "ada",
                 models.Spot.name.contains(term, autoescape=True),
+                # Private-only spots are filtered in SQL so they cannot fill
+                # the LIMIT window and crowd out public suggestions.
+                or_(
+                    ~models.Spot.access_groups.any(),
+                    models.Spot.access_groups.any(models.AccessGroup.is_private.is_(False)),
+                ),
             )
             .order_by(models.Venue.name, models.Spot.floor, models.Spot.name)
-            .options(
-                selectinload(models.Spot.venue),
-                selectinload(models.Spot.access_groups),
-            )
-            .limit(20)
+            .options(selectinload(models.Spot.venue))
+            .limit(5)
         ).all()
     )
-    # Fetch a wider window, then drop private-only facilities and keep the best five.
-    spots = [spot for spot in spots if services.is_publicly_visible(spot)][:5]
     brands = list(
         db.scalars(
             select(models.Brand)

@@ -585,6 +585,47 @@ def test_register_rejects_mismatched_or_weak_password():
         assert ok.status_code == 303
 
 
+def test_register_rejects_fields_longer_than_schema_limits():
+    long_name_email = "uji-nama-panjang@example.com"
+    long_email = "a" * 250 + "@example.com"
+    try:
+        with TestClient(app) as client:
+            client.get("/daftar")
+            base = {
+                "csrf_token": csrf(client),
+                "password": "Sandal99",
+                "confirm": "Sandal99",
+            }
+            long_name = client.post(
+                "/daftar",
+                data={**base, "name": "A" * 121, "email": long_name_email},
+                follow_redirects=False,
+            )
+            assert long_name.status_code == 400
+            assert "terlalu panjang" in long_name.text
+
+            oversized_email = client.post(
+                "/daftar",
+                data={**base, "name": "Penguji Email", "email": long_email},
+                follow_redirects=False,
+            )
+            assert oversized_email.status_code == 400
+            assert "terlalu panjang" in oversized_email.text
+
+        with SessionLocal() as db:
+            assert (
+                db.scalar(select(models.User).where(models.User.email == long_name_email)) is None
+            )
+            assert db.scalar(select(models.User).where(models.User.email == long_email)) is None
+    finally:
+        with SessionLocal() as db:
+            for email in (long_name_email, long_email):
+                user = db.scalar(select(models.User).where(models.User.email == email))
+                if user is not None:
+                    db.delete(user)
+            db.commit()
+
+
 def test_register_accepts_non_ascii_letters_with_digit():
     email = "penguji-unicode@example.com"
     try:
@@ -1037,6 +1078,91 @@ def test_home_page_query_count_does_not_grow_per_placement():
                 db.commit()
 
 
+def test_venue_spots_api_filters_venue_in_sql():
+    with SessionLocal() as db:
+        spot = db.scalar(select(models.Spot).where(models.Spot.slug == "dekat-eskalator-timur"))
+        venue_id = spot.venue_id
+    with TestClient(app) as client:
+        statements = _capture_selects_for_path(client, f"/api/v1/venues/{venue_id}/spots")
+    spot_queries = [s for s in statements if "FROM spots" in s and "JOIN venues" in s]
+    assert len(spot_queries) == 1, "\n---\n".join(statements)
+    assert "spots.venue_id =" in spot_queries[0], spot_queries[0]
+
+
+def test_search_access_filter_is_pushed_down_to_sql():
+    with TestClient(app) as client:
+        statements = _capture_selects_for_path(client, "/api/v1/venues?access=karyawan")
+    spot_queries = [s for s in statements if "FROM spots" in s and "JOIN venues" in s]
+    assert len(spot_queries) == 1, "\n---\n".join(statements)
+    assert "EXISTS" in spot_queries[0] and "spot_access_groups" in spot_queries[0], spot_queries[0]
+
+
+def test_search_brand_filter_is_pushed_down_to_sql():
+    with SessionLocal() as db:
+        brand_id = db.scalar(
+            select(models.Placement.brand_id).where(models.Placement.brand_id.is_not(None))
+        )
+    with TestClient(app) as client:
+        statements = _capture_selects_for_path(client, f"/api/v1/venues?brand_id={brand_id}")
+    spot_queries = [s for s in statements if "FROM spots" in s and "JOIN venues" in s]
+    assert len(spot_queries) == 1, "\n---\n".join(statements)
+    assert "EXISTS" in spot_queries[0] and "placements" in spot_queries[0], spot_queries[0]
+
+
+def test_venue_spots_api_query_count_does_not_grow_per_body_area():
+    placement_id = mapping_id = brand_id = chair_type_id = None
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            spot = db.scalar(select(models.Spot).where(models.Spot.slug == "dekat-eskalator-timur"))
+            venue_id = spot.venue_id
+            spot_id = spot.id
+            body_area_id = db.scalar(
+                select(models.BodyArea.id).order_by(models.BodyArea.sort_order)
+            )
+        path = f"/api/v1/venues/{venue_id}/spots"
+        baseline = _count_selects_for_path(client, path)
+        with SessionLocal() as db:
+            brand = models.Brand(name="Merk Uji API", slug="merk-uji-api")
+            chair_type = models.ChairType(brand=brand, name="Tipe Uji API", slug="tipe-uji-api")
+            db.add_all([brand, chair_type])
+            db.flush()
+            mapping = models.ChairTypeBodyArea(
+                chair_type_id=chair_type.id,
+                body_area_id=body_area_id,
+                support_status="didukung",
+            )
+            placement = models.Placement(
+                spot_id=spot_id,
+                brand_id=brand.id,
+                chair_type_id=chair_type.id,
+                is_published=True,
+            )
+            db.add_all([mapping, placement])
+            db.commit()
+            brand_id, chair_type_id = brand.id, chair_type.id
+            mapping_id, placement_id = mapping.id, placement.id
+        try:
+            expanded = _count_selects_for_path(client, path)
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                placement = db.get(models.Placement, placement_id)
+                if placement:
+                    db.delete(placement)
+                db.flush()
+                mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+                if mapping:
+                    db.delete(mapping)
+                db.flush()
+                chair_type = db.get(models.ChairType, chair_type_id)
+                if chair_type:
+                    db.delete(chair_type)
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                db.commit()
+
+
 def test_admin_csv_export_query_count_does_not_grow_per_placement():
     placement_ids: list[str] = []
     brand_id = chair_type_id = operator_id = None
@@ -1218,6 +1344,136 @@ def test_admin_type_edit_query_count_does_not_grow_per_body_area():
             mapping_id, area_id = mapping.id, area.id
         try:
             expanded = _count_selects_for_path(admin, path)
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+                if mapping:
+                    db.delete(mapping)
+                area = db.get(models.BodyArea, area_id)
+                if area:
+                    db.delete(area)
+                db.commit()
+
+
+def test_internal_new_proposal_query_count_does_not_grow_per_chair_type():
+    brand_id = chair_type_id = None
+    with TestClient(app) as staff:
+        login(staff, "petugas@example.com", "Petugas123!")
+        baseline = _count_selects_for_path(staff, "/internal/usulan-baru")
+        with SessionLocal() as db:
+            brand = models.Brand(name="Merk Uji Usulan", slug="merk-uji-usulan")
+            chair_type = models.ChairType(
+                brand=brand, name="Tipe Uji Usulan", slug="tipe-uji-usulan-baru"
+            )
+            db.add_all([brand, chair_type])
+            db.commit()
+            brand_id, chair_type_id = brand.id, chair_type.id
+        try:
+            expanded = _count_selects_for_path(staff, "/internal/usulan-baru")
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                chair_type = db.get(models.ChairType, chair_type_id)
+                if chair_type:
+                    db.delete(chair_type)
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                db.commit()
+
+
+def test_internal_placement_proposal_query_count_does_not_grow_per_chair_type():
+    brand_id = chair_type_id = None
+    with TestClient(app) as staff:
+        login(staff, "petugas@example.com", "Petugas123!")
+        with SessionLocal() as db:
+            placement_id = db.scalar(
+                select(models.Placement.id).where(models.Placement.effective_to.is_(None))
+            )
+        path = f"/internal/penempatan/{placement_id}/usulkan"
+        baseline = _count_selects_for_path(staff, path)
+        with SessionLocal() as db:
+            brand = models.Brand(name="Merk Uji Ganti", slug="merk-uji-ganti")
+            chair_type = models.ChairType(brand=brand, name="Tipe Uji Ganti", slug="tipe-uji-ganti")
+            db.add_all([brand, chair_type])
+            db.commit()
+            brand_id, chair_type_id = brand.id, chair_type.id
+        try:
+            expanded = _count_selects_for_path(staff, path)
+            assert expanded == baseline
+        finally:
+            with SessionLocal() as db:
+                chair_type = db.get(models.ChairType, chair_type_id)
+                if chair_type:
+                    db.delete(chair_type)
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                db.commit()
+
+
+def test_internal_spot_proposal_page_avoids_lazy_relation_queries():
+    with SessionLocal() as db:
+        spot_id = db.scalar(
+            select(models.Spot.id).where(models.Spot.slug == "dekat-eskalator-timur")
+        )
+    with TestClient(app) as staff:
+        login(staff, "petugas@example.com", "Petugas123!")
+        statements = _capture_selects_for_path(staff, f"/internal/titik/{spot_id}/usulkan")
+        assert len(statements) <= 3, "\n---\n".join(statements)
+
+
+def test_internal_placement_proposal_page_avoids_lazy_relation_queries():
+    with SessionLocal() as db:
+        placement_id = db.scalar(
+            select(models.Placement.id).where(models.Placement.effective_to.is_(None))
+        )
+    with TestClient(app) as staff:
+        login(staff, "petugas@example.com", "Petugas123!")
+        path = f"/internal/penempatan/{placement_id}/usulkan"
+        statements = _capture_selects_for_path(staff, path)
+        assert len(statements) <= 4, "\n---\n".join(statements)
+
+
+def test_admin_change_detail_avoids_lazy_submitter_query():
+    request_ids, version_ids = _add_pending_admin_queue_rows(1, "detail")
+    try:
+        with SessionLocal() as db:
+            request_row = db.get(models.ChangeRequest, request_ids[0])
+            staff = db.scalar(select(models.User).where(models.User.email == "petugas@example.com"))
+            request_row.submitter_id = staff.id
+            db.commit()
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            statements = _capture_selects_for_path(admin, f"/admin/usulan/{request_ids[0]}")
+            assert len(statements) <= 2, "\n---\n".join(statements)
+    finally:
+        _delete_admin_queue_rows(request_ids, version_ids)
+
+
+def test_rating_page_query_count_does_not_grow_per_body_area():
+    mapping_id = area_id = None
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    with TestClient(app) as client:
+        path = f"/nilai/{placement_id}"
+        baseline = _count_selects_for_path(client, path)
+        with SessionLocal() as db:
+            placement = db.get(models.Placement, placement_id)
+            chair_type_id = placement.chair_type_id
+            area = models.BodyArea(code="area_uji_nilai", label="Area Uji Nilai", sort_order=99)
+            db.add(area)
+            db.flush()
+            mapping = models.ChairTypeBodyArea(
+                chair_type_id=chair_type_id,
+                body_area_id=area.id,
+                support_status="didukung",
+            )
+            db.add(mapping)
+            db.commit()
+            mapping_id, area_id = mapping.id, area.id
+        try:
+            expanded = _count_selects_for_path(client, path)
             assert expanded == baseline
         finally:
             with SessionLocal() as db:
@@ -1447,6 +1703,16 @@ def test_admin_dashboard_query_count_does_not_grow_per_queue_row():
             assert rows_with_four == rows_with_two
     finally:
         _delete_admin_queue_rows(request_ids, version_ids)
+
+
+def test_authenticated_page_uses_one_joined_session_lookup():
+    with TestClient(app) as admin:
+        login(admin, "admin@example.com", "Admin123!")
+        statements = _capture_selects_for_path(admin, "/admin/master-tipe")
+        session_lookups = [s for s in statements if "sessions.token_hash" in s]
+        user_lookups = [s for s in statements if "\nFROM users" in s]
+        assert len(session_lookups) == 1, "\n---\n".join(statements)
+        assert not user_lookups, "\n---\n".join(statements)
 
 
 def test_admin_queue_pagination():
@@ -2124,6 +2390,74 @@ def test_home_pagination_handles_zero_and_negative_pages():
             response = client.get("/", params={"page": page})
             assert response.status_code == 200
             assert "Halaman 1 dari" in response.text
+
+
+def test_suggest_does_not_let_private_spots_crowd_out_public_results():
+    venue_ids: list[str] = []
+    with SessionLocal() as db:
+        private_group = db.scalar(
+            select(models.AccessGroup).where(models.AccessGroup.is_private.is_(True))
+        )
+        private_venue = models.Venue(
+            name="AAA Privat Suggest Uji",
+            slug="aaa-privat-suggest-uji",
+            category="kantor",
+            address="Jl. Uji Privat 1",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+            is_published=True,
+        )
+        public_venue = models.Venue(
+            name="ZZZ Publik Suggest Uji",
+            slug="zzz-publik-suggest-uji",
+            category="mall",
+            address="Jl. Uji Publik 1",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+            is_published=True,
+        )
+        db.add_all([private_venue, public_venue])
+        db.flush()
+        venue_ids = [private_venue.id, public_venue.id]
+        for index in range(21):
+            spot = models.Spot(
+                venue_id=private_venue.id,
+                name=f"Istirahat privat {index:02d}",
+                slug=f"istirahat-privat-{index:02d}",
+                floor="1",
+                zone_landmark="Dekat area privat",
+                existence_status="ada",
+                is_published=True,
+                access_groups=[private_group],
+            )
+            db.add(spot)
+        db.add(
+            models.Spot(
+                venue_id=public_venue.id,
+                name="Istirahat publik uji",
+                slug="istirahat-publik-uji",
+                floor="1",
+                zone_landmark="Dekat lobi",
+                existence_status="ada",
+                is_published=True,
+            )
+        )
+        db.commit()
+    try:
+        with TestClient(app) as client:
+            data = client.get("/api/v1/suggest", params={"q": "istirahat"}).json()
+        names = [spot["name"] for spot in data["spots"]]
+        assert "Istirahat publik uji" in names
+        assert all(not name.startswith("Istirahat privat") for name in names)
+    finally:
+        with SessionLocal() as db:
+            for venue_id in venue_ids:
+                venue = db.get(models.Venue, venue_id)
+                if venue:
+                    db.delete(venue)
+            db.commit()
 
 
 def test_private_spot_is_not_exposed_on_public_pages():

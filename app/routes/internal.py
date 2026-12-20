@@ -5,7 +5,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 from starlette.datastructures import UploadFile
 
 from .. import models
@@ -229,7 +229,18 @@ def propose_spot_update(spot_id: str, request: Request, db: Session = Depends(ge
     user, response = require_user(request, db, roles={"data_entry", "admin"})
     if response:
         return response
-    spot = db.get(models.Spot, spot_id)
+    spot = (
+        db.execute(
+            select(models.Spot)
+            .where(models.Spot.id == spot_id)
+            .options(
+                joinedload(models.Spot.venue),
+                joinedload(models.Spot.access_groups),
+            )
+        )
+        .unique()
+        .scalar_one_or_none()
+    )
     if not spot:
         raise HTTPException(404, "Titik tidak ditemukan")
     return render(
@@ -301,7 +312,15 @@ def propose_placement_change(placement_id: str, request: Request, db: Session = 
     user, response = require_user(request, db, roles={"data_entry", "admin"})
     if response:
         return response
-    placement = db.get(models.Placement, placement_id)
+    placement = db.scalar(
+        select(models.Placement)
+        .where(models.Placement.id == placement_id)
+        .options(
+            joinedload(models.Placement.brand),
+            joinedload(models.Placement.chair_type),
+            joinedload(models.Placement.spot).joinedload(models.Spot.venue),
+        )
+    )
     if not placement or placement.effective_to is not None:
         raise HTTPException(404, "Penempatan aktif tidak ditemukan")
     return render(

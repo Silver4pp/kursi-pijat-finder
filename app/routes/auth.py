@@ -32,6 +32,9 @@ from ..web import (
 
 router = APIRouter()
 
+NAME_MAX_LENGTH = 120
+EMAIL_MAX_LENGTH = 254
+
 _dummy_hash: str | None = None
 
 
@@ -130,6 +133,10 @@ async def register(request: Request, db: Session = Depends(get_db)):
     if password != confirm:
         return render(
             request, "register.html", {"error": "Konfirmasi kata sandi tidak sama."}, db, 400
+        )
+    if len(name) > NAME_MAX_LENGTH or len(email) > EMAIL_MAX_LENGTH:
+        return render(
+            request, "register.html", {"error": "Nama atau email terlalu panjang."}, db, 400
         )
     if db.scalar(select(models.User).where(models.User.email == email)):
         return render(request, "register.html", {"error": "Email sudah digunakan."}, db, 400)
