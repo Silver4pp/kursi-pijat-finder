@@ -556,33 +556,165 @@ def test_login_rate_limit_blocks_repeated_attempts(monkeypatch):
         assert "Terlalu banyak percobaan masuk" in blocked.text
 
 
-def test_register_rejects_mismatched_or_weak_password():
+def test_login_rejects_unknown_email_and_inactive_user_with_same_message():
+    email = "nonaktif-uji@example.com"
+    with SessionLocal() as db:
+        from app.security import hash_password
+
+        user = models.User(
+            name="Akun Nonaktif",
+            email=email,
+            password_hash=hash_password("Sandal99"),
+            role="public",
+            is_active=False,
+        )
+        db.add(user)
+        db.commit()
+    try:
+        with TestClient(app) as client:
+            client.get("/masuk")
+            unknown = client.post(
+                "/masuk",
+                data={
+                    "csrf_token": csrf(client),
+                    "email": "tidak-terdaftar@example.com",
+                    "password": "Sandal99",
+                },
+            )
+            assert unknown.status_code == 400
+            assert "Email atau kata sandi tidak cocok." in unknown.text
+
+            client.get("/masuk")
+            inactive = client.post(
+                "/masuk",
+                data={"csrf_token": csrf(client), "email": email, "password": "Sandal99"},
+            )
+            assert inactive.status_code == 400
+            assert "Email atau kata sandi tidak cocok." in inactive.text
+    finally:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == email))
+            if user is not None:
+                db.delete(user)
+                db.commit()
+
+
+def test_logout_invalidates_session_and_clears_cookie():
     with TestClient(app) as client:
-        client.get("/daftar")
-        base = {
-            "csrf_token": csrf(client),
-            "name": "Penguji Daftar",
-            "email": "penguji@example.com",
-        }
-        mismatch = client.post(
-            "/daftar", data={**base, "password": "Sandal99", "confirm": "Sandal98"}
-        )
-        assert mismatch.status_code == 400
-        assert "Konfirmasi kata sandi tidak sama" in mismatch.text
+        login(client, "user@example.com", "User123!")
+        assert client.get("/masuk", follow_redirects=False).headers["location"] == "/"
+        raw_cookie = client.cookies.get("kpf_session")
+        assert raw_cookie
 
-        weak = client.post(
-            "/daftar",
-            data={**base, "password": "sandalyangpanjang", "confirm": "sandalyangpanjang"},
-        )
-        assert weak.status_code == 400
-        assert "huruf dan angka" in weak.text
+        from app.security import token_hash
 
-        ok = client.post(
-            "/daftar",
-            data={**base, "password": "Sandal99", "confirm": "Sandal99"},
+        with SessionLocal() as db:
+            session = db.scalar(
+                select(models.Session).where(models.Session.token_hash == token_hash(raw_cookie))
+            )
+            assert session is not None
+            session_id = session.id
+
+        response = client.post(
+            "/keluar",
+            data={"csrf_token": csrf(client)},
             follow_redirects=False,
         )
-        assert ok.status_code == 303
+        assert response.status_code == 303
+        assert response.headers["location"] == "/"
+        assert "kpf_session" in response.headers.get("set-cookie", "")
+
+        with SessionLocal() as db:
+            assert db.get(models.Session, session_id) is None
+
+        protected = client.get("/akun/rating-saya", follow_redirects=False)
+        assert protected.status_code == 303
+        assert protected.headers["location"].startswith("/masuk")
+
+
+def test_register_rejects_invalid_input_and_duplicate_email():
+    with TestClient(app) as client:
+        client.get("/daftar")
+        base = {"csrf_token": csrf(client), "password": "Sandal99", "confirm": "Sandal99"}
+        invalid = client.post(
+            "/daftar",
+            data={**base, "name": "A", "email": "valid-uji@example.com"},
+        )
+        assert invalid.status_code == 400
+        assert "minimal" in invalid.text
+
+        client.get("/daftar")
+        duplicate = client.post(
+            "/daftar",
+            data={
+                **base,
+                "csrf_token": csrf(client),
+                "name": "Pengguna Duplikat",
+                "email": "user@example.com",
+            },
+        )
+        assert duplicate.status_code == 400
+        assert "Email sudah digunakan." in duplicate.text
+
+
+def test_register_rate_limit_blocks_repeated_attempts(monkeypatch):
+    monkeypatch.setattr("app.config.RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr("app.web.register_limiter.max_events", 0)
+    with TestClient(app) as client:
+        client.get("/daftar")
+        blocked = client.post(
+            "/daftar",
+            data={
+                "csrf_token": csrf(client),
+                "name": "Dibatasi",
+                "email": "dibatasi@example.com",
+                "password": "Sandal99",
+                "confirm": "Sandal99",
+            },
+        )
+        assert blocked.status_code == 429
+        assert "Terlalu banyak pendaftaran" in blocked.text
+
+
+def test_register_rejects_mismatched_or_weak_password():
+    email = "penguji@example.com"
+    try:
+        with TestClient(app) as client:
+            client.get("/daftar")
+            base = {
+                "csrf_token": csrf(client),
+                "name": "Penguji Daftar",
+                "email": email,
+            }
+            mismatch = client.post(
+                "/daftar", data={**base, "password": "Sandal99", "confirm": "Sandal98"}
+            )
+            assert mismatch.status_code == 400
+            assert "Konfirmasi kata sandi tidak sama" in mismatch.text
+
+            weak = client.post(
+                "/daftar",
+                data={**base, "password": "sandalyangpanjang", "confirm": "sandalyangpanjang"},
+            )
+            assert weak.status_code == 400
+            assert "huruf dan angka" in weak.text
+
+            ok = client.post(
+                "/daftar",
+                data={**base, "password": "Sandal99", "confirm": "Sandal99"},
+                follow_redirects=False,
+            )
+            assert ok.status_code == 303
+    finally:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == email))
+            if user is not None:
+                for session in db.scalars(
+                    select(models.Session).where(models.Session.user_id == user.id)
+                ).all():
+                    db.delete(session)
+                db.delete(user)
+                db.commit()
 
 
 def test_register_rejects_fields_longer_than_schema_limits():
