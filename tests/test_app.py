@@ -3500,3 +3500,389 @@ def test_admin_lists_ended_placements_and_csv_export_omits_them():
             assert info["spot_slug"] not in csv_body
     finally:
         _delete_test_spot(info["spot_id"])
+
+
+def test_admin_change_decision_validates_note_action_and_kind():
+    old = datetime(2000, 1, 1, tzinfo=UTC)
+    request_ids: list[str] = []
+    with SessionLocal() as db:
+        petugas = db.scalar(select(models.User).where(models.User.email == "petugas@example.com"))
+        for kind in ("spot_update", "spot_update", "spot_update", "belum_didukung"):
+            item = models.ChangeRequest(
+                submitter_id=petugas.id,
+                kind=kind,
+                payload_json="{}",
+                status="submitted",
+                created_at=old,
+            )
+            db.add(item)
+            db.flush()
+            request_ids.append(item.id)
+        db.commit()
+    try:
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            assert admin.get("/admin/usulan/tidak-ada").status_code == 404
+
+            missing_note = admin.post(
+                f"/admin/usulan/{request_ids[0]}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "reject", "review_note": "   "},
+                follow_redirects=True,
+            )
+            assert "Catatan pemeriksaan wajib diisi" in missing_note.text
+
+            unknown_action = admin.post(
+                f"/admin/usulan/{request_ids[0]}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "ngawur", "review_note": "Catatan"},
+                follow_redirects=False,
+            )
+            assert unknown_action.status_code == 400
+
+            returned = admin.post(
+                f"/admin/usulan/{request_ids[0]}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "return",
+                    "review_note": "Lengkapi bukti foto.",
+                },
+                follow_redirects=True,
+            )
+            assert "dikembalikan" in returned.text
+
+            revisited = admin.post(
+                f"/admin/usulan/{request_ids[0]}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "reject",
+                    "review_note": "Sudah diproses.",
+                },
+                follow_redirects=False,
+            )
+            assert revisited.status_code == 404
+
+            rejected = admin.post(
+                f"/admin/usulan/{request_ids[1]}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "reject",
+                    "review_note": "Data tidak valid.",
+                },
+                follow_redirects=True,
+            )
+            assert "ditolak" in rejected.text
+
+            missing_kind = admin.post(
+                f"/admin/usulan/{request_ids[2]}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve", "change_kind": "ngawur"},
+                follow_redirects=True,
+            )
+            assert "belum dapat diterapkan" in missing_kind.text
+
+            unsupported = admin.post(
+                f"/admin/usulan/{request_ids[3]}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve", "review_note": "Coba"},
+                follow_redirects=True,
+            )
+            assert "belum dapat diterapkan" in unsupported.text
+
+            missing_decision = admin.post(
+                "/admin/usulan/tidak-ada/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve"},
+                follow_redirects=False,
+            )
+            assert missing_decision.status_code == 404
+
+        with SessionLocal() as db:
+            assert db.get(models.ChangeRequest, request_ids[0]).status == "returned"
+            assert db.get(models.ChangeRequest, request_ids[1]).status == "rejected"
+            for request_id in request_ids[2:]:
+                assert db.get(models.ChangeRequest, request_id).status == "submitted"
+    finally:
+        _delete_admin_queue_rows(request_ids, [])
+        with SessionLocal() as db:
+            for log in db.scalars(
+                select(models.AuditLog).where(models.AuditLog.entity_id.in_(request_ids))
+            ).all():
+                db.delete(log)
+            db.commit()
+
+
+def test_admin_rating_decision_validates_note_action_and_supersedes():
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    area_id = body_area_id("punggung")
+    rating_ids: list[str] = []
+    subject_ids: list[str] = []
+    try:
+        with SessionLocal() as db:
+            subject_a = models.AnonymousSubject(token_hash="admin-rating-reject-subject")
+            subject_b = models.AnonymousSubject(token_hash="admin-rating-supersede-subject")
+            db.add_all([subject_a, subject_b])
+            db.flush()
+            rating_a = models.Rating(placement_id=placement_id, anonymous_subject_id=subject_a.id)
+            rating_b = models.Rating(placement_id=placement_id, anonymous_subject_id=subject_b.id)
+            db.add_all([rating_a, rating_b])
+            db.flush()
+            version_a = models.RatingVersion(
+                rating_id=rating_a.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="pending",
+            )
+            old_version = models.RatingVersion(
+                rating_id=rating_b.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="approved",
+            )
+            new_version = models.RatingVersion(
+                rating_id=rating_b.id,
+                version_no=2,
+                usage_date=date(2026, 11, 2),
+                status="pending",
+            )
+            db.add_all([version_a, old_version, new_version])
+            db.flush()
+            for version in (version_a, old_version, new_version):
+                db.add(
+                    models.RatingAreaScore(
+                        rating_version_id=version.id, body_area_id=area_id, stars=5
+                    )
+                )
+            rating_a.pending_version_id = version_a.id
+            rating_b.active_version_id = old_version.id
+            rating_b.pending_version_id = new_version.id
+            db.commit()
+            version_a_id, old_version_id, new_version_id = (
+                version_a.id,
+                old_version.id,
+                new_version.id,
+            )
+            rating_a_id, rating_b_id = rating_a.id, rating_b.id
+            rating_ids = [rating_a_id, rating_b_id]
+            subject_ids = [subject_a.id, subject_b.id]
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            assert admin.get(
+                "/admin/rating/tidak-ada/keputusan", follow_redirects=False
+            ).status_code in {
+                404,
+                405,
+            }
+            missing = admin.post(
+                "/admin/rating/tidak-ada/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve"},
+                follow_redirects=False,
+            )
+            assert missing.status_code == 404
+
+            unknown_action = admin.post(
+                f"/admin/rating/{version_a_id}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "ngawur"},
+                follow_redirects=False,
+            )
+            assert unknown_action.status_code == 400
+
+            missing_note = admin.post(
+                f"/admin/rating/{version_a_id}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "reject", "review_note": "  "},
+                follow_redirects=True,
+            )
+            assert "Catatan pemeriksaan wajib diisi bila rating ditolak" in missing_note.text
+
+            rejected = admin.post(
+                f"/admin/rating/{version_a_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "reject",
+                    "review_note": "Skor tidak konsisten.",
+                },
+                follow_redirects=True,
+            )
+            assert "Rating ditolak dan tidak dihitung" in rejected.text
+
+            revisited = admin.post(
+                f"/admin/rating/{version_a_id}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve", "review_note": "Ulang."},
+                follow_redirects=False,
+            )
+            assert revisited.status_code == 404
+
+            approved = admin.post(
+                f"/admin/rating/{new_version_id}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve", "review_note": "Lolos."},
+                follow_redirects=True,
+            )
+            assert "mulai dihitung" in approved.text
+
+        with SessionLocal() as db:
+            assert db.get(models.RatingVersion, version_a_id).status == "rejected"
+            assert db.get(models.RatingVersion, old_version_id).status == "superseded"
+            new_version = db.get(models.RatingVersion, new_version_id)
+            assert new_version.status == "approved"
+            rating_a = db.get(models.Rating, rating_a_id)
+            assert rating_a.pending_version_id is None
+            rating_b = db.get(models.Rating, rating_b_id)
+            assert rating_b.active_version_id == new_version_id
+            assert rating_b.pending_version_id is None
+    finally:
+        with SessionLocal() as db:
+            for rating_id in rating_ids:
+                rating = db.get(models.Rating, rating_id)
+                if rating:
+                    db.delete(rating)
+            db.flush()
+            for subject_id in subject_ids:
+                subject = db.get(models.AnonymousSubject, subject_id)
+                if subject:
+                    db.delete(subject)
+            db.commit()
+
+
+def test_admin_venue_edit_validates_fields_and_handles_missing_venue():
+    with SessionLocal() as db:
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        venue_id = venue.id
+        original = (
+            venue.name,
+            venue.category,
+            venue.address,
+            venue.admin_city,
+            venue.latitude,
+            venue.longitude,
+        )
+    with TestClient(app) as admin:
+        login(admin, "admin@example.com", "Admin123!")
+        assert admin.get("/admin/venue/tidak-ada/edit").status_code == 404
+        missing_save = admin.post(
+            "/admin/venue/tidak-ada/edit",
+            data={"csrf_token": csrf(admin), "name": "X"},
+            follow_redirects=False,
+        )
+        assert missing_save.status_code == 404
+
+        base = {
+            "csrf_token": csrf(admin),
+            "name": "Nama Baru",
+            "category": "mall",
+            "admin_city": "Jakarta Pusat",
+            "address": "Jl. Uji 1",
+            "latitude": "-6.2",
+            "longitude": "106.8",
+        }
+        empty_name = admin.post(
+            f"/admin/venue/{venue_id}/edit",
+            data={**base, "name": "  "},
+            follow_redirects=True,
+        )
+        assert "wajib diisi" in empty_name.text
+        bad_category = admin.post(
+            f"/admin/venue/{venue_id}/edit",
+            data={**base, "category": "kategori-aneh"},
+            follow_redirects=True,
+        )
+        assert "Kategori tidak dikenali" in bad_category.text
+        bad_city = admin.post(
+            f"/admin/venue/{venue_id}/edit",
+            data={**base, "admin_city": "Bandung"},
+            follow_redirects=True,
+        )
+        assert "Kota tidak dikenali" in bad_city.text
+        bad_coords = admin.post(
+            f"/admin/venue/{venue_id}/edit",
+            data={**base, "latitude": "utara"},
+            follow_redirects=True,
+        )
+        assert "harus berupa angka" in bad_coords.text
+        out_of_range = admin.post(
+            f"/admin/venue/{venue_id}/edit",
+            data={**base, "latitude": "-7.5"},
+            follow_redirects=True,
+        )
+        assert "di luar rentang Jakarta" in out_of_range.text
+
+    with SessionLocal() as db:
+        venue = db.get(models.Venue, venue_id)
+        assert (
+            venue.name,
+            venue.category,
+            venue.address,
+            venue.admin_city,
+            venue.latitude,
+            venue.longitude,
+        ) == original
+
+
+def test_admin_type_save_validates_status_and_handles_missing_type():
+    with SessionLocal() as db:
+        brand = models.Brand(name="Merk Uji Tipe Admin", slug="merk-uji-tipe-admin")
+        chair_type = models.ChairType(brand=brand, name="Tipe Uji Admin", slug="tipe-uji-admin")
+        db.add_all([brand, chair_type])
+        db.flush()
+        area = db.scalar(select(models.BodyArea).where(models.BodyArea.code == "punggung"))
+        mapping = models.ChairTypeBodyArea(
+            chair_type_id=chair_type.id,
+            body_area_id=area.id,
+            support_status="belum_dikonfirmasi",
+        )
+        db.add(mapping)
+        db.commit()
+        chair_type_id = chair_type.id
+        brand_id = brand.id
+        mapping_id = mapping.id
+    try:
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            assert admin.get("/admin/master-tipe/tidak-ada").status_code == 404
+            missing_save = admin.post(
+                "/admin/master-tipe/tidak-ada",
+                data={"csrf_token": csrf(admin)},
+                follow_redirects=False,
+            )
+            assert missing_save.status_code == 404
+
+            invalid = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={"csrf_token": csrf(admin), f"status_{mapping_id}": "mungkin"},
+                follow_redirects=False,
+            )
+            assert invalid.status_code == 400
+            with SessionLocal() as db:
+                assert db.get(models.ChairTypeBodyArea, mapping_id).support_status == (
+                    "belum_dikonfirmasi"
+                )
+
+            saved = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={
+                    "csrf_token": csrf(admin),
+                    f"status_{mapping_id}": "didukung",
+                    f"mechanism_{mapping_id}": "rol",
+                    f"source_{mapping_id}": "Brosur resmi",
+                },
+                follow_redirects=True,
+            )
+            assert "Peta fitur tipe kursi diperbarui" in saved.text
+
+        with SessionLocal() as db:
+            mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+            assert mapping.support_status == "didukung"
+            assert mapping.mechanism == "rol"
+            assert mapping.source_note == "Brosur resmi"
+            assert mapping.confirmed_at == date.today()
+    finally:
+        with SessionLocal() as db:
+            mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+            if mapping:
+                db.delete(mapping)
+            chair_type = db.get(models.ChairType, chair_type_id)
+            if chair_type:
+                db.delete(chair_type)
+            brand = db.get(models.Brand, brand_id)
+            if brand:
+                db.delete(brand)
+            for log in db.scalars(
+                select(models.AuditLog).where(models.AuditLog.entity_id == chair_type_id)
+            ).all():
+                db.delete(log)
+            db.commit()
