@@ -1053,6 +1053,108 @@ def test_create_proposal_rejects_unknown_existence_status():
         assert "Status keberadaan tidak dikenali" in response.text
 
 
+def test_internal_proposals_reject_file_uploads_in_multiselect_fields():
+    with SessionLocal() as db:
+        venue_id = db.scalar(
+            select(models.Venue.id).where(models.Venue.slug == "mall-demo-selatan")
+        )
+        spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+
+    with TestClient(app) as petugas:
+        login(petugas, "petugas@example.com", "Petugas123!")
+        petugas.get("/internal/usulan-baru")
+        base = {
+            "csrf_token": csrf(petugas),
+            "existing_venue_id": venue_id,
+            "venue_name": "",
+            "spot_name": "Titik uji unggah berkas",
+            "floor": "1",
+            "zone_landmark": "Di dekat uji unggah berkas",
+            "existence_status": "ada",
+        }
+        for field in ("access_groups", "payment_methods"):
+            with SessionLocal() as db:
+                before = len(
+                    db.scalars(
+                        select(models.ChangeRequest).where(
+                            models.ChangeRequest.kind == "create_location"
+                        )
+                    ).all()
+                )
+            response = petugas.post(
+                "/internal/usulan-baru",
+                data=base,
+                files={field: ("pilihan.txt", b"umum", "text/plain")},
+            )
+            assert response.status_code == 400
+            assert field in response.text
+            with SessionLocal() as db:
+                after = len(
+                    db.scalars(
+                        select(models.ChangeRequest).where(
+                            models.ChangeRequest.kind == "create_location"
+                        )
+                    ).all()
+                )
+            assert after == before
+
+        petugas.get(f"/internal/titik/{spot_id}/usulkan")
+        with SessionLocal() as db:
+            before = len(
+                db.scalars(
+                    select(models.ChangeRequest).where(
+                        models.ChangeRequest.target_spot_id == spot_id,
+                        models.ChangeRequest.kind == "spot_update",
+                    )
+                ).all()
+            )
+        response = petugas.post(
+            f"/internal/titik/{spot_id}/usulkan",
+            data={"csrf_token": csrf(petugas)},
+            files={"access_groups": ("pilihan.txt", b"umum", "text/plain")},
+        )
+        assert response.status_code == 400
+        assert "access_groups" in response.text
+        with SessionLocal() as db:
+            after = len(
+                db.scalars(
+                    select(models.ChangeRequest).where(
+                        models.ChangeRequest.target_spot_id == spot_id,
+                        models.ChangeRequest.kind == "spot_update",
+                    )
+                ).all()
+            )
+        assert after == before
+
+    info = _create_spot_with_placement("unggah-berkas")
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            petugas.get(f"/internal/penempatan/{info['placement_id']}/usulkan")
+            response = petugas.post(
+                f"/internal/penempatan/{info['placement_id']}/usulkan",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "replace",
+                    "effective_to": "2026-11-10",
+                },
+                files={"payment_methods": ("pilihan.txt", b"qris", "text/plain")},
+            )
+            assert response.status_code == 400
+            assert "payment_methods" in response.text
+        with SessionLocal() as db:
+            assert (
+                db.scalar(
+                    select(models.ChangeRequest.id).where(
+                        models.ChangeRequest.target_spot_id == info["spot_id"]
+                    )
+                )
+                is None
+            )
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
 def test_rejected_proposal_discards_staged_photo():
     from io import BytesIO
 

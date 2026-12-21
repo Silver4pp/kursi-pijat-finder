@@ -6,7 +6,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
-from starlette.datastructures import UploadFile
+from starlette.datastructures import FormData, UploadFile
 
 from .. import models
 from ..db import get_db
@@ -26,6 +26,13 @@ router = APIRouter()
 
 INTERNAL_REQUEST_PAGE_SIZE = 10
 INTERNAL_SPOT_PAGE_SIZE = 12
+
+
+def _form_list(form: FormData, key: str) -> list[str]:
+    values = form.getlist(key)
+    if any(not isinstance(value, str) for value in values):
+        raise HTTPException(400, f"Kolom {key} tidak boleh berupa berkas")
+    return values
 
 
 @router.get("/internal")
@@ -199,7 +206,7 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
             "walking_directions": clean("walking_directions"),
             "access_notes": clean("access_notes"),
             "existence_status": existence,
-            "access_groups": form.getlist("access_groups") or ["umum"],
+            "access_groups": _form_list(form, "access_groups") or ["umum"],
         },
         "placement": {
             "brand_id": clean("brand_id") or None,
@@ -214,7 +221,7 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
             "price_idr": clean("price_idr"),
             "duration_minutes": clean("duration_minutes"),
             "price_is_starting_from": bool(form.get("price_is_starting_from")),
-            "payment_methods": form.getlist("payment_methods"),
+            "payment_methods": _form_list(form, "payment_methods"),
         },
         "verification": {
             "source_title": clean("source_title"),
@@ -312,7 +319,7 @@ async def create_spot_update(spot_id: str, request: Request, db: Session = Depen
             "walking_directions": clean("walking_directions"),
             "access_notes": clean("access_notes"),
             "existence_status": existence,
-            "access_groups": form.getlist("access_groups") or spot.access_codes,
+            "access_groups": _form_list(form, "access_groups") or spot.access_codes,
         },
         "checked_date": clean("checked_date") or date.today().isoformat(),
         "check_method": clean("check_method") or "riset_online",
@@ -441,7 +448,7 @@ async def create_placement_change(
             "price_idr": clean("price_idr"),
             "duration_minutes": clean("duration_minutes"),
             "price_is_starting_from": bool(form.get("price_is_starting_from")),
-            "payment_methods": form.getlist("payment_methods"),
+            "payment_methods": _form_list(form, "payment_methods"),
         }
     change_request = models.ChangeRequest(
         submitter_id=user.id,
