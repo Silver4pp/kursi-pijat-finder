@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import and_, delete, select
+from sqlalchemy import and_, delete, func, literal, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import models
@@ -722,11 +722,12 @@ class SearchResult:
 
 
 def filter_spots(db: Session, params: dict, *, venue_id: str | None = None) -> SearchResult:
-    # City, category, venue, access, brand, and existence filters run in SQL;
-    # the remaining filters operate on placement payloads and stay in Python
+    # City, category, venue, access, brand, payment, and existence filters run in
+    # SQL; the remaining filters operate on placement payloads and stay in Python
     # for exact semantics.
     access_filter = params.get("access") or ""
     brand_filter = params.get("brand_id") or ""
+    payment_filter = params.get("payment") or ""
     stmt = (
         select(models.Spot)
         .join(models.Venue)
@@ -762,16 +763,23 @@ def filter_spots(db: Session, params: dict, *, venue_id: str | None = None) -> S
         stmt = stmt.where(models.Venue.category == params["category"])
     if access_filter:
         stmt = stmt.where(models.Spot.access_groups.any(models.AccessGroup.code == access_filter))
+    placement_predicates = [
+        models.Placement.is_published.is_(True),
+        models.Placement.effective_to.is_(None),
+    ]
     if brand_filter:
-        stmt = stmt.where(
-            models.Spot.placements.any(
-                and_(
-                    models.Placement.brand_id == brand_filter,
-                    models.Placement.is_published.is_(True),
-                    models.Placement.effective_to.is_(None),
-                )
-            )
+        placement_predicates.append(models.Placement.brand_id == brand_filter)
+    # Only known codes are pushed down; unknown codes keep the Python fallback
+    # that rejects every placement.
+    payment_pushed_down = payment_filter in PAYMENT_LABELS
+    if payment_pushed_down:
+        escaped = payment_filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        payment_tokens = (
+            literal(";") + func.coalesce(models.Placement.payment_methods, "") + literal(";")
         )
+        placement_predicates.append(payment_tokens.like(f"%;{escaped};%", escape="\\"))
+    if brand_filter or payment_pushed_down:
+        stmt = stmt.where(models.Spot.placements.any(and_(*placement_predicates)))
     spots = list(db.scalars(stmt).unique().all())
 
     q = (params.get("q") or "").strip().lower()
@@ -809,9 +817,9 @@ def filter_spots(db: Session, params: dict, *, venue_id: str | None = None) -> S
             p
             for p in placements
             if (not brand_filter or p.brand_id == brand_filter)
-            and (not params.get("payment") or params["payment"] in p.payment_codes)
+            and (not payment_filter or payment_filter in p.payment_codes)
         ]
-        if (brand_filter or params.get("payment")) and not matching_placements:
+        if (brand_filter or payment_filter) and not matching_placements:
             continue
         if access_filter and access_filter not in spot.access_codes:
             continue

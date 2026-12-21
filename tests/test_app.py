@@ -531,6 +531,39 @@ def test_combined_placement_filters_match_the_same_chairs():
             db.commit()
 
 
+def test_payment_filter_is_pushed_down_and_respects_token_boundaries():
+    info = _create_spot_with_placement("pembayaran")
+    try:
+        path = f"/api/v1/venues/{info['venue_id']}/spots?payment=qris"
+        with TestClient(app) as client:
+            statements = _capture_selects_for_path(client, path)
+            spot_selects = [stmt for stmt in statements if "FROM spots" in stmt]
+            assert spot_selects, "\n---\n".join(statements)
+            assert any(
+                "payment_methods" in stmt and "LIKE" in stmt.upper() for stmt in spot_selects
+            ), "\n---\n".join(spot_selects)
+
+            result = client.get(path).json()
+            assert info["spot_slug"] in [spot["slug"] for spot in result["spots"]]
+
+            with SessionLocal() as db:
+                db.get(models.Placement, info["placement_id"]).payment_methods = "bukanqris"
+                db.commit()
+            result = client.get(path).json()
+            assert info["spot_slug"] not in [spot["slug"] for spot in result["spots"]]
+
+            with SessionLocal() as db:
+                db.get(models.Placement, info["placement_id"]).payment_methods = "e_money;qris"
+                db.commit()
+            result = client.get(path).json()
+            assert info["spot_slug"] in [spot["slug"] for spot in result["spots"]]
+
+            unknown = client.get(f"/api/v1/venues/{info['venue_id']}/spots?payment=ngawur").json()
+            assert unknown["spots"] == []
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
 def test_health_and_robots():
     with TestClient(app) as client:
         assert client.get("/health").json()["database"] == "ok"
