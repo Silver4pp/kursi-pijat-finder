@@ -3219,45 +3219,48 @@ def test_expired_unknown_and_inactive_session_cookies_are_rejected():
 
     with SessionLocal() as db:
         user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
-        original_active = user.is_active
-        expired_token = new_token()
-        inactive_token = new_token()
-        expired = models.Session(
-            user_id=user.id,
-            token_hash=token_hash(expired_token),
-            expires_at=datetime.now(UTC) - timedelta(minutes=1),
-        )
-        inactive = models.Session(
-            user_id=user.id,
-            token_hash=token_hash(inactive_token),
-            expires_at=datetime.now(UTC) + timedelta(hours=1),
-        )
-        db.add_all([expired, inactive])
-        db.commit()
         user_id = user.id
-        expired_id = expired.id
-        inactive_id = inactive.id
+        original_active = user.is_active
+    expired_id = inactive_id = None
     try:
+        # Create the sessions after app startup so the startup cleanup cannot be
+        # what removes the expired row; the request path itself must delete it.
         with TestClient(app) as client:
+            expired_token = new_token()
+            inactive_token = new_token()
+            with SessionLocal() as db:
+                expired = models.Session(
+                    user_id=user_id,
+                    token_hash=token_hash(expired_token),
+                    expires_at=datetime.now(UTC) - timedelta(minutes=1),
+                )
+                inactive = models.Session(
+                    user_id=user_id,
+                    token_hash=token_hash(inactive_token),
+                    expires_at=datetime.now(UTC) + timedelta(hours=1),
+                )
+                db.add_all([expired, inactive])
+                db.commit()
+                expired_id = expired.id
+                inactive_id = inactive.id
+
             client.cookies.set("kpf_session", expired_token)
             response = client.get("/akun/rating-saya", follow_redirects=False)
             assert response.status_code == 303
             assert response.headers["location"].startswith("/masuk")
-        with SessionLocal() as db:
-            assert db.get(models.Session, expired_id) is None
+            with SessionLocal() as db:
+                assert db.get(models.Session, expired_id) is None
 
-        with SessionLocal() as db:
-            db.get(models.User, user_id).is_active = False
-            db.commit()
-        with TestClient(app) as client:
+            with SessionLocal() as db:
+                db.get(models.User, user_id).is_active = False
+                db.commit()
             client.cookies.set("kpf_session", inactive_token)
             response = client.get("/akun/rating-saya", follow_redirects=False)
             assert response.status_code == 303
             assert response.headers["location"].startswith("/masuk")
-        with SessionLocal() as db:
-            assert db.get(models.Session, inactive_id) is not None
+            with SessionLocal() as db:
+                assert db.get(models.Session, inactive_id) is not None
 
-        with TestClient(app) as client:
             client.cookies.set("kpf_session", new_token())
             response = client.get("/akun/rating-saya", follow_redirects=False)
             assert response.status_code == 303
@@ -3266,6 +3269,8 @@ def test_expired_unknown_and_inactive_session_cookies_are_rejected():
         with SessionLocal() as db:
             db.get(models.User, user_id).is_active = original_active
             for session_id in (expired_id, inactive_id):
+                if session_id is None:
+                    continue
                 session = db.get(models.Session, session_id)
                 if session is not None:
                     db.delete(session)
@@ -4351,3 +4356,190 @@ def test_admin_type_save_validates_status_and_handles_missing_type():
             ).all():
                 db.delete(log)
             db.commit()
+
+
+def test_internal_routes_require_staff_and_validate_proposal_inputs():
+    with SessionLocal() as db:
+        spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+
+    with TestClient(app) as anonymous:
+        for path in (
+            "/internal",
+            "/internal/usulan-baru",
+            f"/internal/titik/{spot_id}/usulkan",
+            "/internal/penempatan/tidak-ada/usulkan",
+        ):
+            assert anonymous.get(path, follow_redirects=False).status_code == 303
+        for path in (
+            "/internal/usulan-baru",
+            f"/internal/titik/{spot_id}/usulkan",
+            "/internal/penempatan/tidak-ada/usulkan",
+        ):
+            assert anonymous.post(path, follow_redirects=False).status_code == 303
+
+    with TestClient(app) as regular:
+        login(regular, "user@example.com", "User123!")
+        assert regular.get("/internal", follow_redirects=False).status_code == 303
+        assert regular.post("/internal/usulan-baru", follow_redirects=False).status_code == 303
+
+    info = _create_spot_with_placement("validasi-internal")
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            petugas.get("/internal/usulan-baru")
+            token = csrf(petugas)
+            base = {
+                "csrf_token": token,
+                "existing_venue_id": "",
+                "venue_name": "Venue Uji Validasi",
+                "venue_category": "lainnya",
+                "address": "Jl. Uji Validasi",
+                "admin_city": "Jakarta Pusat",
+                "latitude": "-6.1900",
+                "longitude": "106.8300",
+                "spot_name": "Titik Uji Validasi",
+                "floor": "1",
+                "zone_landmark": "Dekat loket validasi",
+                "existence_status": "ada",
+            }
+            cases = [
+                ({"spot_name": ""}, "wajib diisi"),
+                ({"venue_name": ""}, "Pilih venue lama atau isi venue baru"),
+                (
+                    {"existing_venue_id": "venue-tidak-ada"},
+                    "Venue lama yang dipilih tidak ditemukan",
+                ),
+                ({"address": ""}, "Venue baru wajib mempunyai alamat"),
+                ({"latitude": "bukan-angka"}, "Lintang dan bujur harus berupa angka"),
+                ({"latitude": "-1.0"}, "di luar rentang Jakarta"),
+                ({"quantity": "-1"}, "Kolom quantity harus berupa bilangan bulat"),
+                ({"price_idr": "12.5"}, "Kolom price_idr harus berupa bilangan bulat"),
+                ({"existence_status": "hilang"}, "Status keberadaan tidak dikenali"),
+            ]
+            for overrides, message in cases:
+                response = petugas.post("/internal/usulan-baru", data={**base, **overrides})
+                assert response.status_code == 400, overrides
+                assert message in response.text, overrides
+
+            assert petugas.get("/internal/titik/tidak-ada/usulkan").status_code == 404
+            assert (
+                petugas.post(
+                    "/internal/titik/tidak-ada/usulkan", data={"csrf_token": token}
+                ).status_code
+                == 404
+            )
+            bad_existence = petugas.post(
+                f"/internal/titik/{spot_id}/usulkan",
+                data={"csrf_token": token, "existence_status": "hilang"},
+            )
+            assert bad_existence.status_code == 400
+            assert "Status keberadaan tidak dikenali" in bad_existence.text
+
+            placement_url = f"/internal/penempatan/{info['placement_id']}/usulkan"
+            assert petugas.get(placement_url).status_code == 200
+            assert (
+                petugas.post(
+                    "/internal/penempatan/tidak-ada/usulkan", data={"csrf_token": token}
+                ).status_code
+                == 404
+            )
+            negative_quantity = petugas.post(
+                placement_url,
+                data={
+                    "csrf_token": token,
+                    "action": "replace",
+                    "effective_to": "2026-11-20",
+                    "quantity": "-2",
+                },
+            )
+            assert negative_quantity.status_code == 400
+            assert "Kolom quantity harus berupa bilangan bulat" in negative_quantity.text
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_pending_rating_correction_updates_in_place_and_blocks_second_correction():
+    info = _create_spot_with_placement("koreksi-pending")
+    placement_id = info["placement_id"]
+    area_id = body_area_id("punggung")
+    try:
+        with TestClient(app) as user:
+            login(user, "user@example.com", "User123!")
+            user.get(f"/nilai/{placement_id}")
+            submitted = user.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "2",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in submitted.text
+            rating_id = re.search(r"/ratings/([^/]+)/koreksi", submitted.text).group(1)
+
+            updated = user.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-03",
+                    f"score_{area_id}": "4",
+                },
+                follow_redirects=True,
+            )
+            assert "masih menunggu pemeriksaan telah diperbarui" in updated.text
+
+        with SessionLocal() as db:
+            rating = db.get(models.Rating, rating_id)
+            versions = list(rating.versions)
+            assert len(versions) == 1
+            assert versions[0].version_no == 1
+            assert versions[0].usage_date == date(2026, 11, 3)
+            assert [(s.body_area_id, s.stars) for s in versions[0].scores] == [(area_id, 4)]
+            version_id = versions[0].id
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            approved = admin.post(
+                f"/admin/rating/{version_id}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve", "review_note": "Lolos uji"},
+                follow_redirects=True,
+            )
+            assert "mulai dihitung" in approved.text
+
+        with TestClient(app) as user:
+            login(user, "user@example.com", "User123!")
+            user.get(f"/nilai/{placement_id}")
+            correction = user.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-04",
+                    f"score_{area_id}": "5",
+                },
+                follow_redirects=True,
+            )
+            assert "Rating lama tetap dihitung" in correction.text
+
+            blocked = user.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-05",
+                    f"score_{area_id}": "3",
+                },
+                follow_redirects=True,
+            )
+            assert "Koreksi sebelumnya masih menunggu pemeriksaan" in blocked.text
+
+            rejected_csrf = user.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": "salah",
+                    "usage_date": "2026-11-05",
+                    f"score_{area_id}": "3",
+                },
+            )
+            assert rejected_csrf.status_code == 403
+    finally:
+        _delete_test_spot(info["spot_id"])
