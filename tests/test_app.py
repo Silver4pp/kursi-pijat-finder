@@ -3149,6 +3149,17 @@ def test_upload_path_rejects_unsafe_names():
     assert excinfo.value.status_code == 404
 
 
+def test_photo_storage_name_constraint_rejects_non_staged_rows():
+    from sqlalchemy.exc import IntegrityError
+
+    with SessionLocal() as db:
+        spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+        db.add(models.Photo(spot_id=spot_id, storage_name="evil.png"))
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+
+
 def test_sensitive_pages_are_not_cached():
     with TestClient(app) as client:
         login(client, "admin@example.com", "Admin123!")
