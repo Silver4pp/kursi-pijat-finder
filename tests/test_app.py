@@ -493,6 +493,163 @@ def test_rating_score_file_upload_is_rejected_as_invalid_star_value():
         assert after == before
 
 
+def test_rating_rejects_invalid_dates_stars_and_unsupported_area():
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    area_id = body_area_id("punggung")
+    with SessionLocal() as db:
+        original_effective_to = db.get(models.Placement, placement_id).effective_to
+    try:
+        with TestClient(app) as client:
+            client.get(f"/nilai/{placement_id}")
+            base = {"csrf_token": csrf(client), "usage_date": "2026-11-02"}
+
+            invalid_date = client.post(
+                f"/nilai/{placement_id}",
+                data={**base, "usage_date": "bukan-tanggal", f"score_{area_id}": "4"},
+            )
+            assert invalid_date.status_code == 400
+            assert "Tanggal pemakaian wajib diisi dengan benar" in invalid_date.text
+
+            future_date = date.today() + timedelta(days=1)
+            future = client.post(
+                f"/nilai/{placement_id}",
+                data={**base, "usage_date": future_date.isoformat(), f"score_{area_id}": "4"},
+            )
+            assert future.status_code == 400
+            assert "Tanggal pemakaian tidak boleh berada di masa depan" in future.text
+
+            unsupported = client.post(
+                f"/nilai/{placement_id}", data={**base, "score_area-tidak-ada": "4"}
+            )
+            assert unsupported.status_code == 400
+            assert "Area yang dinilai tidak didukung" in unsupported.text
+
+            non_numeric = client.post(
+                f"/nilai/{placement_id}", data={**base, f"score_{area_id}": "abc"}
+            )
+            assert non_numeric.status_code == 400
+            assert "Bintang harus berupa angka 1 sampai 5" in non_numeric.text
+
+            out_of_range = client.post(
+                f"/nilai/{placement_id}", data={**base, f"score_{area_id}": "6"}
+            )
+            assert out_of_range.status_code == 400
+            assert "Bintang harus berada antara 1 dan 5" in out_of_range.text
+
+            with SessionLocal() as db:
+                db.get(models.Placement, placement_id).effective_to = date(2026, 11, 1)
+                db.commit()
+            closed = client.post(f"/nilai/{placement_id}", data={**base, f"score_{area_id}": "4"})
+            assert closed.status_code == 400
+            assert "Tanggal pemakaian berada setelah penempatan ini ditutup" in closed.text
+    finally:
+        with SessionLocal() as db:
+            db.get(models.Placement, placement_id).effective_to = original_effective_to
+            db.commit()
+
+
+def test_rating_rate_limit_blocks_submission(monkeypatch):
+    monkeypatch.setattr("app.config.RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr("app.web.rating_limiter.max_events", 0)
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    area_id = body_area_id("punggung")
+    with TestClient(app) as client:
+        client.get(f"/nilai/{placement_id}")
+        blocked = client.post(
+            f"/nilai/{placement_id}",
+            data={
+                "csrf_token": csrf(client),
+                "usage_date": "2026-11-02",
+                f"score_{area_id}": "4",
+            },
+        )
+        assert blocked.status_code == 400
+        assert "Terlalu banyak pengiriman rating" in blocked.text
+
+
+def test_rating_page_reports_unavailable_placement_without_supported_areas():
+    info = _create_spot_with_placement("rating-tutup")
+    try:
+        with SessionLocal() as db:
+            db.get(models.Placement, info["placement_id"]).brand_id = None
+            db.commit()
+
+        with TestClient(app) as client:
+            page = client.get(f"/nilai/{info['placement_id']}")
+            assert page.status_code == 200
+            assert "Rating belum dibuka" in page.text
+
+            posted = client.post(
+                f"/nilai/{info['placement_id']}",
+                data={
+                    "csrf_token": csrf(client),
+                    "usage_date": "2026-11-02",
+                    f"score_{body_area_id('punggung')}": "4",
+                },
+            )
+            assert posted.status_code == 404
+            assert "belum dibuka" in posted.text
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_rating_mutations_require_ownership_and_missing_rating_returns_404():
+    info = _create_spot_with_placement("rating-akses")
+    area_id = body_area_id("punggung")
+    try:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
+            rating = models.Rating(placement_id=info["placement_id"], user_id=user.id)
+            db.add(rating)
+            db.commit()
+            rating_id = rating.id
+
+        with TestClient(app) as owner:
+            login(owner, "user@example.com", "User123!")
+            with SessionLocal() as db:
+                db.get(models.Placement, info["placement_id"]).is_published = False
+                db.commit()
+            hidden = owner.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(owner),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "4",
+                },
+            )
+            assert hidden.status_code == 404
+
+        with TestClient(app) as other:
+            login(other, "petugas@example.com", "Petugas123!")
+            forbidden_correction = other.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(other),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "4",
+                },
+            )
+            assert forbidden_correction.status_code == 403
+            forbidden_delete = other.post(
+                f"/ratings/{rating_id}/hapus",
+                data={"csrf_token": csrf(other)},
+            )
+            assert forbidden_delete.status_code == 403
+
+        with TestClient(app) as public:
+            public.get("/")
+            missing_delete = public.post(
+                "/ratings/tidak-ada/hapus", data={"csrf_token": csrf(public)}
+            )
+            assert missing_delete.status_code == 404
+            missing_correction = public.post(
+                "/ratings/tidak-ada/koreksi", data={"csrf_token": csrf(public)}
+            )
+            assert missing_correction.status_code == 404
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
 def test_hidden_placements_cannot_receive_public_ratings():
     placement_id = placement_id_by_spot("area-tunggu-utara")
     with SessionLocal() as db:
