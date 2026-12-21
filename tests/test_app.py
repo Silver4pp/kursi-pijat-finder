@@ -465,6 +465,34 @@ def test_invalid_rating_and_correction_return_to_form_and_preserve_values():
         assert rejected_csrf.status_code == 403
 
 
+def test_rating_score_file_upload_is_rejected_as_invalid_star_value():
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    area_id = body_area_id("punggung")
+    with SessionLocal() as db:
+        before = len(
+            db.scalars(
+                select(models.Rating).where(models.Rating.placement_id == placement_id)
+            ).all()
+        )
+    with TestClient(app) as client:
+        client.get(f"/nilai/{placement_id}")
+        response = client.post(
+            f"/nilai/{placement_id}",
+            data={"csrf_token": csrf(client), "usage_date": "2026-11-02"},
+            files={f"score_{area_id}": ("bintang.txt", b"5", "text/plain")},
+        )
+        assert response.status_code == 400
+        assert "Bintang harus berupa angka 1 sampai 5" in response.text
+
+    with SessionLocal() as db:
+        after = len(
+            db.scalars(
+                select(models.Rating).where(models.Rating.placement_id == placement_id)
+            ).all()
+        )
+        assert after == before
+
+
 def test_hidden_placements_cannot_receive_public_ratings():
     placement_id = placement_id_by_spot("area-tunggu-utara")
     with SessionLocal() as db:

@@ -128,7 +128,7 @@ async def parse_rating_scores(request: Request, placement: models.Placement):
             raise HTTPException(400, "Area yang dinilai tidak didukung oleh tipe kursi ini")
         try:
             stars = int(raw)
-        except ValueError as exc:
+        except (TypeError, ValueError) as exc:
             raise HTTPException(400, "Bintang harus berupa angka 1 sampai 5") from exc
         if stars < 1 or stars > 5:
             raise HTTPException(400, "Bintang harus berada antara 1 dan 5")
