@@ -5,8 +5,6 @@ import io
 import json
 import logging
 from datetime import UTC, datetime
-from math import ceil
-from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
@@ -21,6 +19,8 @@ from ..web import (
     CITIES,
     check_csrf,
     discard_staged_photo,
+    page_window,
+    pager_prefix,
     redirect_with_flash,
     render,
     require_user,
@@ -45,24 +45,10 @@ router = APIRouter()
 
 def _pager_prefix(request: Request, page_key: str) -> str:
     """Build a pager URL that keeps the sibling queue's page param."""
-    rest = {key: value for key, value in request.query_params.items() if key != page_key}
-    query = urlencode(rest)
-    return f"/admin?{query}&{page_key}=" if query else f"/admin?{page_key}="
+    return pager_prefix("/admin", request, page_key)
 
 
 ADMIN_QUEUE_PAGE_SIZE = 10
-
-
-def _page_window(total: int, page_param, per_page: int = ADMIN_QUEUE_PAGE_SIZE):
-    """Turn a page parameter into an offset and pager context, clamped like paginate()."""
-    try:
-        page = max(1, int(page_param))
-    except (TypeError, ValueError):
-        page = 1
-    pages = max(1, ceil(total / per_page))
-    page = min(page, pages)
-    pager = {"page": page, "pages": pages, "total": total, "per_page": per_page}
-    return (page - 1) * per_page, pager
 
 
 @router.get("/admin")
@@ -78,7 +64,9 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
         )
         or 0
     )
-    loc_offset, loc_pager = _page_window(location_total, request.query_params.get("loc_page"))
+    loc_offset, loc_pager = page_window(
+        location_total, request.query_params.get("loc_page"), ADMIN_QUEUE_PAGE_SIZE
+    )
     location_queue = list(
         db.scalars(
             select(models.ChangeRequest)
@@ -100,7 +88,9 @@ def admin_dashboard(request: Request, db: Session = Depends(get_db)):
         )
         or 0
     )
-    rat_offset, rat_pager = _page_window(rating_total, request.query_params.get("rat_page"))
+    rat_offset, rat_pager = page_window(
+        rating_total, request.query_params.get("rat_page"), ADMIN_QUEUE_PAGE_SIZE
+    )
     rating_queue = list(
         db.scalars(
             select(models.RatingVersion)

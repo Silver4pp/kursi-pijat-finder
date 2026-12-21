@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import icon %}
+{% from "_macros.html" import icon, pager_nav %}
 {% block title %}Input Data Internal{% endblock %}
 {% block content %}
 <section class="page-head">
@@ -28,6 +28,7 @@
     {% endfor %}
   </div>
   {% else %}<p>Belum ada usulan dari akun ini.</p>{% endif %}
+  {{ pager_nav(req_pager, req_prefix, 'usulan') }}
 </section>
 
 <section class="content-section">
@@ -45,5 +46,6 @@
     </article>
   {% endfor %}
   </div>
+  {{ pager_nav(spot_pager, spot_prefix, 'titik') }}
 </section>
 {% endblock %}

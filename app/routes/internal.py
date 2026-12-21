@@ -14,6 +14,8 @@ from ..web import (
     EXISTENCE_STATUSES,
     REQUEST_STATUS_LABELS,
     check_csrf,
+    page_window,
+    pager_prefix,
     redirect_with_flash,
     render,
     require_user,
@@ -22,6 +24,9 @@ from ..web import (
 
 router = APIRouter()
 
+INTERNAL_REQUEST_PAGE_SIZE = 10
+INTERNAL_SPOT_PAGE_SIZE = 12
+
 
 @router.get("/internal")
 def internal_dashboard(request: Request, db: Session = Depends(get_db)):
@@ -29,16 +34,36 @@ def internal_dashboard(request: Request, db: Session = Depends(get_db)):
     if response:
         return response
     status_filter = request.query_params.get("status") or ""
-    stmt = select(models.ChangeRequest).where(models.ChangeRequest.submitter_id == user.id)
+    request_filters = [models.ChangeRequest.submitter_id == user.id]
     if status_filter in REQUEST_STATUS_LABELS:
-        stmt = stmt.where(models.ChangeRequest.status == status_filter)
-    my_requests = list(db.scalars(stmt.order_by(models.ChangeRequest.created_at.desc())).all())
+        request_filters.append(models.ChangeRequest.status == status_filter)
+    request_total = (
+        db.scalar(select(func.count(models.ChangeRequest.id)).where(*request_filters)) or 0
+    )
+    req_offset, req_pager = page_window(
+        request_total, request.query_params.get("req_page"), INTERNAL_REQUEST_PAGE_SIZE
+    )
+    my_requests = list(
+        db.scalars(
+            select(models.ChangeRequest)
+            .where(*request_filters)
+            .order_by(models.ChangeRequest.created_at.desc(), models.ChangeRequest.id)
+            .limit(INTERNAL_REQUEST_PAGE_SIZE)
+            .offset(req_offset)
+        ).all()
+    )
     status_counts = dict(
         db.execute(
             select(models.ChangeRequest.status, func.count())
             .where(models.ChangeRequest.submitter_id == user.id)
             .group_by(models.ChangeRequest.status)
         ).all()
+    )
+    spot_total = (
+        db.scalar(select(func.count(models.Spot.id)).where(models.Spot.is_published.is_(True))) or 0
+    )
+    spot_offset, spot_pager = page_window(
+        spot_total, request.query_params.get("spot_page"), INTERNAL_SPOT_PAGE_SIZE
     )
     spots = list(
         db.scalars(
@@ -56,6 +81,8 @@ def internal_dashboard(request: Request, db: Session = Depends(get_db)):
                 models.Spot.name,
                 models.Spot.id,
             )
+            .limit(INTERNAL_SPOT_PAGE_SIZE)
+            .offset(spot_offset)
         ).all()
     )
     return render(
@@ -64,6 +91,10 @@ def internal_dashboard(request: Request, db: Session = Depends(get_db)):
         {
             "my_requests": my_requests,
             "spots": spots,
+            "req_pager": req_pager,
+            "spot_pager": spot_pager,
+            "req_prefix": pager_prefix("/internal", request, "req_page"),
+            "spot_prefix": pager_prefix("/internal", request, "spot_page"),
             "status_labels": REQUEST_STATUS_LABELS,
             "status_counts": status_counts,
             "total_requests": sum(status_counts.values()),

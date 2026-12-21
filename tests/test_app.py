@@ -2860,6 +2860,126 @@ def test_internal_dashboard_orders_spots_by_venue_floor_and_name():
             _delete_test_spot(spot_id)
 
 
+def test_internal_dashboard_uses_sql_pagination():
+    with TestClient(app) as petugas:
+        login(petugas, "petugas@example.com", "Petugas123!")
+        statements = _capture_selects_for_path(petugas, "/internal")
+
+    for table in ("change_requests", "spots"):
+        matching = [stmt for stmt in statements if f"FROM {table}" in stmt]
+        assert matching, f"no SELECT captured for {table}"
+        assert any("LIMIT" in stmt.upper() for stmt in matching), (
+            f"{table} on /internal must be limited in SQL, not sliced in memory"
+        )
+
+
+def test_internal_dashboard_paginates_requests_and_spots(monkeypatch):
+    monkeypatch.setattr("app.routes.internal.INTERNAL_REQUEST_PAGE_SIZE", 1)
+    monkeypatch.setattr("app.routes.internal.INTERNAL_SPOT_PAGE_SIZE", 1)
+    request_ids: list[str] = []
+    now = datetime.now(UTC)
+    with SessionLocal() as db:
+        petugas = db.scalar(select(models.User).where(models.User.email == "petugas@example.com"))
+        for index, note in enumerate(("Catatan pager lama", "Catatan pager baru")):
+            row = models.ChangeRequest(
+                submitter_id=petugas.id,
+                kind="update_location",
+                payload_json="{}",
+                status="submitted",
+                review_note=note,
+                created_at=now + timedelta(days=1, minutes=index),
+            )
+            db.add(row)
+            db.flush()
+            request_ids.append(row.id)
+        expected_spots = list(
+            db.scalars(
+                select(models.Spot.name)
+                .join(models.Spot.venue)
+                .where(models.Spot.is_published.is_(True))
+                .order_by(
+                    models.Venue.name,
+                    models.Spot.floor,
+                    models.Spot.name,
+                    models.Spot.id,
+                )
+            ).all()
+        )
+        db.commit()
+    assert len(expected_spots) >= 2
+
+    try:
+        expected_spot_total = len(expected_spots)
+        with SessionLocal() as db:
+            expected_req_total = len(
+                db.scalars(
+                    select(models.ChangeRequest.id).where(
+                        models.ChangeRequest.submitter_id == petugas.id,
+                        models.ChangeRequest.status == "submitted",
+                    )
+                ).all()
+            )
+            expected_all_req_total = len(
+                db.scalars(
+                    select(models.ChangeRequest.id).where(
+                        models.ChangeRequest.submitter_id == petugas.id
+                    )
+                ).all()
+            )
+        assert expected_req_total >= 2
+
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            first = petugas.get("/internal?status=submitted")
+            assert first.status_code == 200
+            assert "Catatan pager baru" in first.text
+            assert "Catatan pager lama" not in first.text
+            assert expected_spots[0] in first.text
+            assert expected_spots[1] not in first.text
+            assert (
+                f"Halaman 1 dari {expected_req_total} · {expected_req_total} usulan" in first.text
+            )
+            assert (
+                f"Halaman 1 dari {expected_spot_total} · {expected_spot_total} titik" in first.text
+            )
+            spot_next = re.search(r'href="([^"]*spot_page=2[^"]*)"', first.text)
+            assert spot_next and "status=submitted" in spot_next.group(1)
+            req_next = re.search(r'href="([^"]*req_page=2[^"]*)"', first.text)
+            assert req_next and "status=submitted" in req_next.group(1)
+
+            second = petugas.get("/internal?status=submitted&req_page=2&spot_page=2")
+            assert second.status_code == 200
+            assert "Catatan pager lama" in second.text
+            assert "Catatan pager baru" not in second.text
+            assert expected_spots[1] in second.text
+            assert expected_spots[0] not in second.text
+            req_prev = re.search(r'href="([^"]*req_page=1[^"]*)"', second.text)
+            assert req_prev and "status=submitted" in req_prev.group(1)
+            assert "spot_page=2" in req_prev.group(1)
+            spot_prev = re.search(r'href="([^"]*spot_page=1[^"]*)"', second.text)
+            assert spot_prev and "status=submitted" in spot_prev.group(1)
+            assert "req_page=2" in spot_prev.group(1)
+
+            clamped = petugas.get("/internal?req_page=999&spot_page=abc")
+            assert clamped.status_code == 200
+            assert (
+                f"Halaman {expected_all_req_total} dari {expected_all_req_total} · "
+                f"{expected_all_req_total} usulan" in clamped.text
+            )
+            assert (
+                f"Halaman 1 dari {expected_spot_total} · {expected_spot_total} titik"
+                in clamped.text
+            )
+            assert expected_spots[0] in clamped.text
+    finally:
+        with SessionLocal() as db:
+            for request_id in request_ids:
+                item = db.get(models.ChangeRequest, request_id)
+                if item:
+                    db.delete(item)
+            db.commit()
+
+
 def test_placement_replacement_requires_approval_and_retires_old_placement():
     info = _create_spot_with_placement("ganti-penempatan")
     try:

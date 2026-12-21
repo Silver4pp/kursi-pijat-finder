@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from math import ceil
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
 
 from fastapi import HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse
@@ -268,3 +268,22 @@ def paginate(items: list, page_param, per_page: int = 10):
         "total": total,
         "per_page": per_page,
     }
+
+
+def page_window(total: int, page_param, per_page: int = 10):
+    """Turn a page parameter into a SQL offset and pager context, clamped like paginate()."""
+    try:
+        page = max(1, int(page_param))
+    except (TypeError, ValueError):
+        page = 1
+    pages = max(1, ceil(total / per_page))
+    page = min(page, pages)
+    pager = {"page": page, "pages": pages, "total": total, "per_page": per_page}
+    return (page - 1) * per_page, pager
+
+
+def pager_prefix(path: str, request: Request, page_key: str) -> str:
+    """Build a path pager URL that keeps every sibling query parameter."""
+    rest = {key: value for key, value in request.query_params.items() if key != page_key}
+    query = urlencode(rest)
+    return f"{path}?{query}&{page_key}=" if query else f"{path}?{page_key}="
