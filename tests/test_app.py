@@ -1218,6 +1218,68 @@ def test_rejected_proposal_discards_staged_photo():
         assert not (UPLOAD_DIR / staged_name).exists()
 
 
+def test_photo_upload_rejects_invalid_format_size_and_dimensions():
+    from io import BytesIO
+
+    from PIL import Image as PILImage
+
+    gif_buffer = BytesIO()
+    PILImage.new("RGB", (4, 4), "red").save(gif_buffer, format="GIF")
+    bomb_buffer = BytesIO()
+    PILImage.new("1", (7100, 7100)).save(bomb_buffer, format="PNG")
+    cases = [
+        ("rusak.png", b"bukan-gambar", "Berkas yang diunggah harus berupa gambar"),
+        (
+            "animasi.gif",
+            gif_buffer.getvalue(),
+            "Format foto yang diterima adalah JPG, PNG, atau WebP",
+        ),
+        ("besar.png", b"0" * (5 * 1024 * 1024 + 1), "Foto tidak boleh lebih dari 5 MB"),
+        ("raksasa.png", bomb_buffer.getvalue(), "Dimensi foto terlalu besar"),
+    ]
+
+    with TestClient(app) as petugas:
+        login(petugas, "petugas@example.com", "Petugas123!")
+        petugas.get("/internal/usulan-baru")
+        for filename, payload, expected_message in cases:
+            with SessionLocal() as db:
+                before = len(
+                    db.scalars(
+                        select(models.ChangeRequest).where(
+                            models.ChangeRequest.kind == "create_location"
+                        )
+                    ).all()
+                )
+            response = petugas.post(
+                "/internal/usulan-baru",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "existing_venue_id": "",
+                    "venue_name": "Venue Uji Unggahan",
+                    "venue_category": "lainnya",
+                    "address": "Jl. Uji Unggahan No. 1",
+                    "admin_city": "Jakarta Pusat",
+                    "latitude": "-6.1900",
+                    "longitude": "106.8300",
+                    "spot_name": "Titik Uji Unggahan",
+                    "floor": "1",
+                    "zone_landmark": "Di dekat loket unggahan",
+                },
+                files={"photo": (filename, payload, "image/png")},
+            )
+            assert response.status_code == 400
+            assert expected_message in response.text
+            with SessionLocal() as db:
+                after = len(
+                    db.scalars(
+                        select(models.ChangeRequest).where(
+                            models.ChangeRequest.kind == "create_location"
+                        )
+                    ).all()
+                )
+            assert after == before
+
+
 def test_owner_can_delete_their_own_rating():
     placement_id = placement_id_by_spot("area-makan-selatan")
     punggung_id = body_area_id("punggung")
@@ -3092,6 +3154,122 @@ def test_sensitive_pages_are_not_cached():
         login(client, "admin@example.com", "Admin123!")
         assert client.get("/admin").headers["cache-control"] == "no-store, private"
         assert client.get("/akun/rating-saya").headers["cache-control"] == "no-store, private"
+
+
+def test_photo_serving_enforces_approval_and_internal_access():
+    from app.db import UPLOAD_DIR
+
+    storage_name = "staged-" + "c" * 32 + ".png"
+    stored_path = UPLOAD_DIR / storage_name
+    stored_path.write_bytes(b"photo-bytes")
+    photo_ids = {}
+    with SessionLocal() as db:
+        spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+        for key, intended_use, status, storage in (
+            ("public", "publik", "approved", storage_name),
+            ("internal", "bukti_internal", "approved", storage_name),
+            ("pending", "publik", "pending", storage_name),
+            ("traversal", "publik", "approved", "staged-../../etc/passwd"),
+        ):
+            photo = models.Photo(
+                spot_id=spot_id,
+                storage_name=storage,
+                intended_use=intended_use,
+                status=status,
+            )
+            db.add(photo)
+            db.flush()
+            photo_ids[key] = photo.id
+        db.commit()
+    try:
+        with TestClient(app) as public:
+            served = public.get(f"/photos/{photo_ids['public']}")
+            assert served.status_code == 200
+            assert served.content == b"photo-bytes"
+            assert served.headers["x-content-type-options"] == "nosniff"
+            assert served.headers["cache-control"] == "private, max-age=86400"
+            assert public.get(f"/photos/{photo_ids['internal']}").status_code == 403
+            assert public.get(f"/photos/{photo_ids['pending']}").status_code == 403
+            assert public.get(f"/photos/{photo_ids['traversal']}").status_code == 404
+            assert public.get("/photos/tidak-ada").status_code == 404
+
+        with TestClient(app) as staff:
+            login(staff, "petugas@example.com", "Petugas123!")
+            assert staff.get(f"/photos/{photo_ids['internal']}").status_code == 200
+
+        with TestClient(app) as regular:
+            login(regular, "user@example.com", "User123!")
+            assert regular.get(f"/photos/{photo_ids['internal']}").status_code == 403
+
+        stored_path.unlink()
+        with TestClient(app) as public:
+            assert public.get(f"/photos/{photo_ids['public']}").status_code == 404
+    finally:
+        stored_path.unlink(missing_ok=True)
+        with SessionLocal() as db:
+            for photo_id in photo_ids.values():
+                photo = db.get(models.Photo, photo_id)
+                if photo is not None:
+                    db.delete(photo)
+            db.commit()
+
+
+def test_expired_unknown_and_inactive_session_cookies_are_rejected():
+    from app.security import new_token, token_hash
+
+    with SessionLocal() as db:
+        user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
+        original_active = user.is_active
+        expired_token = new_token()
+        inactive_token = new_token()
+        expired = models.Session(
+            user_id=user.id,
+            token_hash=token_hash(expired_token),
+            expires_at=datetime.now(UTC) - timedelta(minutes=1),
+        )
+        inactive = models.Session(
+            user_id=user.id,
+            token_hash=token_hash(inactive_token),
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+        db.add_all([expired, inactive])
+        db.commit()
+        user_id = user.id
+        expired_id = expired.id
+        inactive_id = inactive.id
+    try:
+        with TestClient(app) as client:
+            client.cookies.set("kpf_session", expired_token)
+            response = client.get("/akun/rating-saya", follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"].startswith("/masuk")
+        with SessionLocal() as db:
+            assert db.get(models.Session, expired_id) is None
+
+        with SessionLocal() as db:
+            db.get(models.User, user_id).is_active = False
+            db.commit()
+        with TestClient(app) as client:
+            client.cookies.set("kpf_session", inactive_token)
+            response = client.get("/akun/rating-saya", follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"].startswith("/masuk")
+        with SessionLocal() as db:
+            assert db.get(models.Session, inactive_id) is not None
+
+        with TestClient(app) as client:
+            client.cookies.set("kpf_session", new_token())
+            response = client.get("/akun/rating-saya", follow_redirects=False)
+            assert response.status_code == 303
+            assert response.headers["location"].startswith("/masuk")
+    finally:
+        with SessionLocal() as db:
+            db.get(models.User, user_id).is_active = original_active
+            for session_id in (expired_id, inactive_id):
+                session = db.get(models.Session, session_id)
+                if session is not None:
+                    db.delete(session)
+            db.commit()
 
 
 def test_stale_staged_photos_are_purged():
