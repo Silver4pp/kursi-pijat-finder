@@ -174,6 +174,16 @@ Dependensi diuji terhadap basis data advisory lewat `pip-audit` di CI, dan Depen
 
 `tests/conftest.py` mengarahkan database dan folder unggahan ke direktori sementara, mengatur ulang bucket pembatas laju sebelum dan sesudah setiap test, lalu mengisi data contoh sekali per sesi. Test tidak menyentuh `data/` milik aplikasi.
 
+### Menjalankan test PostgreSQL
+
+Tiga test di `tests/test_postgres.py` membuktikan boot pertama pada PostgreSQL sungguhan, dan otomatis dilewati bila `KPF_TEST_DATABASE_URL` kosong. Untuk menjalankannya tanpa instalasi permanen di Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\pg_test.ps1 -Python "D:\Work\virtual\Scripts\python.exe"
+```
+
+Skrip mengunduh PostgreSQL 16.9 portable, memeriksa SHA-256 arsip, membuat cluster sementara di folder temp, menjalankan seluruh suite dengan `KPF_TEST_DATABASE_URL` menunjuk ke database `kpf` yang masih kosong, lalu menghentikan server dan menghapus foldernya. Port bawaan `5433`; ganti dengan `-Port` bila bentrok. Di Linux/macOS jalankan PostgreSQL sendiri lalu set `KPF_TEST_DATABASE_URL` sebelum `pytest`.
+
 ## Batasan
 
 Aplikasi ini ditujukan untuk pengujian lokal, **belum siap dibuka ke publik**. Akun contoh hanya dibuat dengan `ALLOW_DEMO_ACCOUNTS=1`; tanpa flag itu aplikasi berjalan tanpa akun sama sekali (buat admin pertama lewat `python -m app.cli create-admin`, lihat bagian Membuat admin pertama). Sebelum menerapkan aplikasi secara daring, siapkan autentikasi dan konfigurasi produksi, HTTPS dan cookie aman (`COOKIE_SECURE=1`), pencadangan, penyimpanan foto, serta tinjau keamanan dan kebijakan penyedia tile peta. Pembatas laju berjalan di memori proses tunggal; untuk banyak worker perlu penyimpanan bersama.
