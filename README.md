@@ -184,6 +184,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\pg_test.ps1 -Python "D:\Work\
 
 Skrip mengunduh PostgreSQL 16.9 portable, memeriksa SHA-256 arsip, membuat cluster sementara di folder temp, menjalankan seluruh suite dengan `KPF_TEST_DATABASE_URL` menunjuk ke database `kpf` yang masih kosong, lalu menghentikan server dan menghapus foldernya. Port bawaan `5433`; ganti dengan `-Port` bila bentrok. Di Linux/macOS jalankan PostgreSQL sendiri lalu set `KPF_TEST_DATABASE_URL` sebelum `pytest`.
 
+## Operasional
+
+Panduan untuk operator tersedia di [docs/OPERATIONS.md](docs/OPERATIONS.md): konfigurasi produksi minimum, health check (`GET /health`), log startup, pembersihan otomatis, pencadangan dan pemulihan SQLite/PostgreSQL, upgrade/rollback, serta pemecahan masalah.
+
 ## Batasan
 
 Aplikasi ini ditujukan untuk pengujian lokal, **belum siap dibuka ke publik**. Akun contoh hanya dibuat dengan `ALLOW_DEMO_ACCOUNTS=1`; tanpa flag itu aplikasi berjalan tanpa akun sama sekali (buat admin pertama lewat `python -m app.cli create-admin`, lihat bagian Membuat admin pertama). Sebelum menerapkan aplikasi secara daring, siapkan autentikasi dan konfigurasi produksi, HTTPS dan cookie aman (`COOKIE_SECURE=1`), pencadangan, penyimpanan foto, serta tinjau keamanan dan kebijakan penyedia tile peta. Pembatas laju berjalan di memori proses tunggal; untuk banyak worker perlu penyimpanan bersama.
