@@ -4554,3 +4554,197 @@ def test_pending_rating_correction_updates_in_place_and_blocks_second_correction
             assert rejected_csrf.status_code == 403
     finally:
         _delete_test_spot(info["spot_id"])
+
+
+def test_admin_endpoints_redirect_anonymous_and_non_admin():
+    paths = [
+        ("GET", "/admin"),
+        ("GET", "/admin/usulan/tidak-ada"),
+        ("POST", "/admin/usulan/tidak-ada/keputusan"),
+        ("POST", "/admin/venue/tidak-ada/edit"),
+        ("POST", "/admin/rating/tidak-ada/keputusan"),
+        ("GET", "/admin/master-tipe"),
+        ("GET", "/admin/master-tipe/tidak-ada"),
+        ("POST", "/admin/master-tipe/tidak-ada"),
+    ]
+    with TestClient(app) as anonymous:
+        for method, path in paths:
+            response = anonymous.request(method, path, follow_redirects=False)
+            assert response.status_code == 303, (method, path)
+            assert response.headers["location"] == "/masuk", (method, path)
+
+    with TestClient(app) as public:
+        login(public, "user@example.com", "User123!")
+        for method, path in paths:
+            response = public.request(method, path, follow_redirects=False)
+            assert response.status_code == 303, (method, path)
+            assert response.headers["location"] == "/", (method, path)
+
+
+def test_admin_cannot_review_own_rating():
+    info = _create_spot_with_placement("admin-rating-sendiri")
+    try:
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            admin.get(f"/nilai/{info['placement_id']}")
+            submitted = admin.post(
+                f"/nilai/{info['placement_id']}",
+                data={
+                    "csrf_token": csrf(admin),
+                    "usage_date": "2026-11-02",
+                    f"score_{body_area_id('punggung')}": "5",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in submitted.text
+            with SessionLocal() as db:
+                version_id = db.scalar(
+                    select(models.RatingVersion.id)
+                    .join(models.Rating)
+                    .join(models.User, models.User.id == models.Rating.user_id)
+                    .where(
+                        models.Rating.placement_id == info["placement_id"],
+                        models.User.email == "admin@example.com",
+                        models.RatingVersion.status == "pending",
+                    )
+                )
+            self_review = admin.post(
+                f"/admin/rating/{version_id}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve"},
+                follow_redirects=True,
+            )
+            assert "Admin tidak dapat memeriksa ratingnya sendiri" in self_review.text
+            with SessionLocal() as db:
+                version = db.get(models.RatingVersion, version_id)
+                assert version.status == "pending"
+                assert version.reviewed_by_id is None
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_type_page_returns_not_found_for_unknown_brand_or_type():
+    with TestClient(app) as client:
+        missing_brand = client.get("/merk/merk-tidak-ada/tipe-tidak-ada")
+        assert missing_brand.status_code == 404
+        assert "Tipe kursi tidak ditemukan" in missing_brand.text
+
+        missing_type = client.get("/merk/merk-aruna-contoh/tipe-tidak-ada")
+        assert missing_type.status_code == 404
+        assert "Tipe kursi tidak ditemukan" in missing_type.text
+
+
+def test_register_commit_race_returns_duplicate_email(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    email = "race-register@example.com"
+
+    def fail_commit(self):
+        raise IntegrityError("INSERT INTO users", {}, Exception("duplicate"))
+
+    with TestClient(app) as client:
+        client.get("/daftar")
+        data = {
+            "csrf_token": csrf(client),
+            "name": "Pendaftar Balap",
+            "email": email,
+            "password": "Sandal99",
+            "confirm": "Sandal99",
+        }
+        with monkeypatch.context() as patch:
+            patch.setattr(Session, "commit", fail_commit)
+            response = client.post("/daftar", data=data)
+        assert response.status_code == 400
+        assert "Email sudah digunakan." in response.text
+
+    with SessionLocal() as db:
+        assert db.scalar(select(models.User).where(models.User.email == email)) is None
+
+
+def test_submit_rating_commit_race_returns_duplicate(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    info = _create_spot_with_placement("rating-race-kirim")
+    area_id = body_area_id("punggung")
+
+    def fail_commit(self):
+        raise IntegrityError("INSERT INTO ratings", {}, Exception("duplicate"))
+
+    try:
+        with TestClient(app) as anonymous:
+            assert anonymous.get(f"/nilai/{info['placement_id']}").status_code == 200
+            data = {
+                "csrf_token": csrf(anonymous),
+                "usage_date": "2026-11-02",
+                f"score_{area_id}": "4",
+            }
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "commit", fail_commit)
+                response = anonymous.post(
+                    f"/nilai/{info['placement_id']}", data=data, follow_redirects=True
+                )
+            assert response.status_code == 200
+            assert "Anda sudah mempunyai rating" in response.text
+
+        with SessionLocal() as db:
+            ratings = db.scalars(
+                select(models.Rating).where(models.Rating.placement_id == info["placement_id"])
+            ).all()
+            assert ratings == []
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_rating_correction_commit_race_reports_pending_correction(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    info = _create_spot_with_placement("rating-race-koreksi")
+    area_id = body_area_id("punggung")
+
+    def fail_commit(self):
+        raise IntegrityError("INSERT INTO rating_versions", {}, Exception("duplicate"))
+
+    try:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
+            rating = models.Rating(placement_id=info["placement_id"], user_id=user.id)
+            db.add(rating)
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="approved",
+            )
+            db.add(version)
+            db.flush()
+            db.add(
+                models.RatingAreaScore(rating_version_id=version.id, body_area_id=area_id, stars=5)
+            )
+            rating.active_version_id = version.id
+            db.commit()
+            rating_id = rating.id
+
+        with TestClient(app) as user_client:
+            login(user_client, "user@example.com", "User123!")
+            user_client.get(f"/nilai/{info['placement_id']}")
+            data = {
+                "csrf_token": csrf(user_client),
+                "usage_date": "2026-11-02",
+                f"score_{area_id}": "3",
+            }
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "commit", fail_commit)
+                response = user_client.post(
+                    f"/ratings/{rating_id}/koreksi", data=data, follow_redirects=True
+                )
+            assert response.status_code == 200
+            assert "Koreksi sebelumnya masih menunggu pemeriksaan" in response.text
+
+        with SessionLocal() as db:
+            versions = db.scalars(
+                select(models.RatingVersion).where(models.RatingVersion.rating_id == rating_id)
+            ).all()
+            assert len(versions) == 1
+            assert db.get(models.Rating, rating_id).pending_version_id is None
+    finally:
+        _delete_test_spot(info["spot_id"])

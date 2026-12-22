@@ -1,5 +1,9 @@
 """CLI tests: bootstrapping the first admin without demo accounts (analysis 1.2)."""
 
+import runpy
+import sys
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import select
 
@@ -116,3 +120,32 @@ def test_create_admin_requires_interactive_terminal(monkeypatch):
         assert (
             db.scalar(select(models.User).where(models.User.email == "cli-tty@example.com")) is None
         )
+
+
+def test_is_interactive_reads_stdin_tty(monkeypatch):
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    assert cli._is_interactive() is True
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    assert cli._is_interactive() is False
+
+
+def test_create_admin_rejects_short_name_or_invalid_email(capsys):
+    for name, email in (("A", "valid@example.com"), ("Admin", "bukan-email")):
+        code = cli.main(["create-admin", "--name", name, "--email", email])
+        assert code == 1
+    output = capsys.readouterr()
+    assert "Nama minimal 2 karakter dan email harus valid." in output.err
+
+
+def test_cli_module_entrypoint_exits_with_status(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["python -m app.cli", "create-admin", "--name", "A", "--email", "x@example.com"],
+    )
+    with (
+        pytest.warns(RuntimeWarning, match="found in sys.modules"),
+        pytest.raises(SystemExit) as excinfo,
+    ):
+        runpy.run_module("app.cli", run_name="__main__")
+    assert excinfo.value.code == 1
