@@ -61,6 +61,15 @@ PORT = _env_int("PORT", 8001)
 
 _VALID_SAMESITE = {"lax", "strict", "none"}
 _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+_NUMERIC_ENV_NAMES = (
+    "SESSION_COOKIE_DAYS",
+    "RATE_LIMIT_LOGIN",
+    "RATE_LIMIT_REGISTER",
+    "RATE_LIMIT_RATING",
+    "RATE_LIMIT_WINDOW_MINUTES",
+    "STAGED_PHOTO_TTL_DAYS",
+    "PORT",
+)
 
 
 def validate_runtime_config(database_url: str | None = None) -> list[str]:
@@ -73,6 +82,15 @@ def validate_runtime_config(database_url: str | None = None) -> list[str]:
     to; when omitted, the raw environment is read instead.
     """
     problems: list[str] = []
+
+    for name in _NUMERIC_ENV_NAMES:
+        raw = os.getenv(name)
+        if raw is None:
+            continue
+        try:
+            int(raw)
+        except ValueError:
+            problems.append(f"{name} must be an integer, got {raw!r}.")
 
     if SESSION_COOKIE_DAYS <= 0:
         problems.append("SESSION_COOKIE_DAYS must be greater than 0.")

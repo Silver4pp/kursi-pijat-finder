@@ -357,20 +357,36 @@ def get_or_create_named(db: Session, model, name, **extra):
     return obj
 
 
+def validate_placement_selection(
+    db: Session, brand_id: str | None, chair_type_id: str | None
+) -> tuple[models.Brand | None, models.ChairType | None]:
+    """Resolve optional brand/type IDs and reject unknown or mismatched pairs."""
+    brand = None
+    chair_type = None
+    if brand_id:
+        brand = db.get(models.Brand, brand_id)
+        if brand is None:
+            raise ValueError("Brand yang dipilih tidak ditemukan")
+    if chair_type_id:
+        chair_type = db.get(models.ChairType, chair_type_id)
+        if chair_type is None:
+            raise ValueError("Tipe kursi yang dipilih tidak ditemukan")
+        if brand is not None and chair_type.brand_id != brand.id:
+            raise ValueError("Tipe kursi tidak sesuai dengan brand yang dipilih")
+    return brand, chair_type
+
+
 def _create_placement(
     db: Session, spot_id: str, placement_data: dict, effective_from: date
 ) -> models.Placement:
     """Create one published placement row from a proposal payload block."""
-    brand = None
-    chair_type = None
-    if placement_data.get("brand_id"):
-        brand = db.get(models.Brand, placement_data["brand_id"])
-    elif placement_data.get("brand_name"):
+    brand, chair_type = validate_placement_selection(
+        db, placement_data.get("brand_id"), placement_data.get("chair_type_id")
+    )
+    if brand is None and placement_data.get("brand_name"):
         brand = get_or_create_named(db, models.Brand, placement_data["brand_name"])
-    if placement_data.get("chair_type_id"):
-        chair_type = db.get(models.ChairType, placement_data["chair_type_id"])
-        if chair_type:
-            brand = chair_type.brand
+    if chair_type is not None:
+        brand = brand or chair_type.brand
     elif brand and placement_data.get("chair_type_name"):
         type_name = str(placement_data["chair_type_name"]).strip()
         chair_type = db.scalar(

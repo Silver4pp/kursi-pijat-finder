@@ -278,6 +278,45 @@ def test_apply_spot_update_records_field_public_change_events():
         db.rollback()
 
 
+def test_create_placement_rejects_unknown_and_mismatched_brand_links():
+    with SessionLocal() as db:
+        spot = _published_spot(db)
+        chair_type = db.scalar(
+            select(models.ChairType).where(models.ChairType.name == "Tipe Punggung Satu")
+        )
+        other_brand = db.scalar(
+            select(models.Brand).where(models.Brand.name == "Merk Nusantara (Contoh)")
+        )
+        with pytest.raises(ValueError, match="Brand yang dipilih tidak ditemukan"):
+            services._create_placement(
+                db,
+                spot.id,
+                {"brand_id": "brand-tidak-ada"},
+                date(2026, 11, 1),
+            )
+        with pytest.raises(ValueError, match="Tipe kursi yang dipilih tidak ditemukan"):
+            services._create_placement(
+                db,
+                spot.id,
+                {"chair_type_id": "tipe-tidak-ada"},
+                date(2026, 11, 1),
+            )
+        with pytest.raises(ValueError, match="Tipe kursi tidak sesuai dengan brand"):
+            services._create_placement(
+                db,
+                spot.id,
+                {"brand_id": other_brand.id, "chair_type_id": chair_type.id},
+                date(2026, 11, 1),
+            )
+
+        type_only = services._create_placement(
+            db, spot.id, {"chair_type_id": chair_type.id}, date(2026, 11, 1)
+        )
+        assert type_only.brand_id == chair_type.brand_id
+        assert type_only.chair_type_id == chair_type.id
+        db.rollback()
+
+
 def test_apply_placement_change_rejects_invalid_payloads():
     with SessionLocal() as db:
         admin = _admin(db)
@@ -329,6 +368,22 @@ def test_apply_placement_change_rejects_invalid_payloads():
             services.apply_placement_change(
                 db, request({"placement_id": placement.id, "action": "close"}), admin
             )
+
+        with pytest.raises(ValueError, match="Brand yang dipilih tidak ditemukan"):
+            services.apply_placement_change(
+                db,
+                request(
+                    {
+                        "placement_id": placement.id,
+                        "action": "replace",
+                        "effective_to": "2026-12-31",
+                        "replacement": {"brand_id": "brand-tidak-ada"},
+                    }
+                ),
+                admin,
+            )
+        db.rollback()
+        placement = db.get(models.Placement, placement.id)
 
         placement.effective_to = date(2026, 1, 1)
         with pytest.raises(ValueError, match="sudah berakhir"):

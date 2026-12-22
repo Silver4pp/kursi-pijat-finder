@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .. import models, services
@@ -27,6 +27,17 @@ from ..web import (
 )
 
 logger = logging.getLogger("kpf")
+
+
+def _claim_pending(db: Session, model, row_id: str, expected_status: str, new_status: str) -> bool:
+    """Atomically move one pending moderation row so only one admin wins."""
+    result = db.execute(
+        update(model)
+        .where(model.id == row_id, model.status == expected_status)
+        .values(status=new_status)
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount == 1
 
 
 def _csv_safe(value):
@@ -204,6 +215,11 @@ async def decide_change(change_request_id: str, request: Request, db: Session = 
             f"/admin/usulan/{item.id}",
             "Catatan pemeriksaan wajib diisi bila usulan dikembalikan atau ditolak.",
         )
+    if action not in {"return", "reject", "approve"}:
+        raise HTTPException(400, "Keputusan tidak dikenali")
+    if not _claim_pending(db, models.ChangeRequest, item.id, "submitted", "processing"):
+        db.rollback()
+        raise HTTPException(404, "Usulan yang menunggu pemeriksaan tidak ditemukan")
     item.reviewer_id = user.id
     item.review_note = note or None
     item.reviewed_at = datetime.now(UTC)
@@ -233,8 +249,6 @@ async def decide_change(change_request_id: str, request: Request, db: Session = 
         )
         db.commit()
         return redirect_with_flash("/admin", "Usulan ditolak.")
-    if action != "approve":
-        raise HTTPException(400, "Keputusan tidak dikenali")
     try:
         if item.kind == "create_location":
             spot, _placement = services.apply_create_location(db, item, user)
@@ -360,27 +374,38 @@ async def decide_rating(version_id: str, request: Request, db: Session = Depends
     review_note = str(form.get("review_note") or "").strip()
     if action == "reject" and not review_note:
         return redirect_with_flash("/admin", "Catatan pemeriksaan wajib diisi bila rating ditolak.")
-    version.reviewed_by_id = user.id
-    version.review_note = review_note or None
-    version.reviewed_at = datetime.now(UTC)
-    if action == "approve":
-        if rating.active_version:
-            rating.active_version.status = "superseded"
-        version.status = "approved"
-        rating.active_version_id = version.id
-        rating.pending_version_id = None
-        message = "Rating disetujui dan mulai dihitung."
-    elif action == "reject":
-        version.status = "rejected"
-        rating.pending_version_id = None
-        message = "Rating ditolak dan tidak dihitung."
-    else:
+    if action not in {"approve", "reject"}:
         raise HTTPException(400, "Keputusan tidak dikenali")
-    rating.updated_at = datetime.now(UTC)
-    services.audit(
-        db, user.id, "rating", rating.id, f"rating_{version.status}", {"version_id": version.id}
-    )
-    db.commit()
+    if not _claim_pending(db, models.RatingVersion, version.id, "pending", "processing"):
+        db.rollback()
+        raise HTTPException(404, "Rating yang menunggu pemeriksaan tidak ditemukan")
+    try:
+        version.reviewed_by_id = user.id
+        version.review_note = review_note or None
+        version.reviewed_at = datetime.now(UTC)
+        if action == "approve":
+            if rating.active_version:
+                rating.active_version.status = "superseded"
+            version.status = "approved"
+            rating.active_version_id = version.id
+            rating.pending_version_id = None
+            message = "Rating disetujui dan mulai dihitung."
+        else:
+            version.status = "rejected"
+            rating.pending_version_id = None
+            message = "Rating ditolak dan tidak dihitung."
+        rating.updated_at = datetime.now(UTC)
+        services.audit(
+            db, user.id, "rating", rating.id, f"rating_{version.status}", {"version_id": version.id}
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Gagal memproses rating %s", version_id)
+        return redirect_with_flash(
+            "/admin",
+            "Rating belum dapat diproses karena datanya tidak valid. Pemeriksaan tidak tersimpan.",
+        )
     return redirect_with_flash("/admin", message)
 
 

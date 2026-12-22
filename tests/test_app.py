@@ -877,6 +877,58 @@ def test_login_rejects_unknown_email_and_inactive_user_with_same_message():
                 db.commit()
 
 
+def test_login_runs_exactly_one_password_verification_per_attempt(monkeypatch):
+    from app.routes import auth
+
+    inactive_email = "nonaktif-timing@example.com"
+    with SessionLocal() as db:
+        from app.security import hash_password
+
+        db.add(
+            models.User(
+                name="Akun Nonaktif Timing",
+                email=inactive_email,
+                password_hash=hash_password("Sandal99"),
+                role="public",
+                is_active=False,
+            )
+        )
+        db.commit()
+
+    calls: list[str] = []
+    original_verify = auth.verify_password
+
+    def counting_verify(password, stored_hash):
+        calls.append(password)
+        return original_verify(password, stored_hash)
+
+    monkeypatch.setattr(auth, "verify_password", counting_verify)
+    attempts = [
+        ("tidak-terdaftar@example.com", "Sandal99"),
+        (inactive_email, "Sandal99"),
+        ("user@example.com", "Salah123"),
+        ("user@example.com", "User123!"),
+    ]
+    try:
+        with TestClient(app) as client:
+            for email, password in attempts:
+                client.get("/masuk")
+                before = len(calls)
+                response = client.post(
+                    "/masuk",
+                    data={"csrf_token": csrf(client), "email": email, "password": password},
+                    follow_redirects=False,
+                )
+                assert response.status_code in {303, 400}
+                assert len(calls) - before == 1, email
+    finally:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == inactive_email))
+            if user is not None:
+                db.delete(user)
+                db.commit()
+
+
 def test_logout_invalidates_session_and_clears_cookie():
     with TestClient(app) as client:
         login(client, "user@example.com", "User123!")
@@ -4288,6 +4340,153 @@ def test_admin_rating_decision_validates_note_action_and_supersedes():
             db.commit()
 
 
+def test_moderation_claim_only_transitions_a_pending_row_once():
+    from app.routes.admin import _claim_pending
+
+    old = datetime(2000, 1, 1, tzinfo=UTC)
+    request_id = None
+    try:
+        with SessionLocal() as db:
+            petugas = db.scalar(
+                select(models.User).where(models.User.email == "petugas@example.com")
+            )
+            item = models.ChangeRequest(
+                submitter_id=petugas.id,
+                kind="spot_update",
+                payload_json="{}",
+                status="submitted",
+                created_at=old,
+            )
+            db.add(item)
+            db.flush()
+            request_id = item.id
+            assert _claim_pending(db, models.ChangeRequest, request_id, "submitted", "processing")
+            assert not _claim_pending(
+                db, models.ChangeRequest, request_id, "submitted", "processing"
+            )
+            db.commit()
+    finally:
+        with SessionLocal() as db:
+            item = db.get(models.ChangeRequest, request_id)
+            if item is not None:
+                db.delete(item)
+                db.commit()
+
+
+def test_moderation_decisions_return_404_when_atomic_claim_fails(monkeypatch):
+    from app.routes import admin as admin_routes
+
+    old = datetime(2000, 1, 1, tzinfo=UTC)
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    request_id = None
+    version_id = None
+    try:
+        with SessionLocal() as db:
+            petugas = db.scalar(
+                select(models.User).where(models.User.email == "petugas@example.com")
+            )
+            item = models.ChangeRequest(
+                submitter_id=petugas.id,
+                kind="spot_update",
+                payload_json="{}",
+                status="submitted",
+                created_at=old,
+            )
+            subject = models.AnonymousSubject(token_hash="admin-race-subject")
+            rating = models.Rating(placement_id=placement_id, anonymous_subject_id=subject.id)
+            db.add_all([item, subject, rating])
+            db.flush()
+            request_id = item.id
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="pending",
+            )
+            db.add(version)
+            db.flush()
+            rating.pending_version_id = version.id
+            version_id = version.id
+            db.commit()
+
+        monkeypatch.setattr(admin_routes, "_claim_pending", lambda *args, **kwargs: False)
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            change_response = admin.post(
+                f"/admin/usulan/{request_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "return",
+                    "review_note": "Sudah diambil admin lain.",
+                },
+                follow_redirects=False,
+            )
+            assert change_response.status_code == 404
+            rating_response = admin.post(
+                f"/admin/rating/{version_id}/keputusan",
+                data={"csrf_token": csrf(admin), "action": "approve"},
+                follow_redirects=False,
+            )
+            assert rating_response.status_code == 404
+
+        with SessionLocal() as db:
+            assert db.get(models.ChangeRequest, request_id).status == "submitted"
+            assert db.get(models.RatingVersion, version_id).status == "pending"
+    finally:
+        _delete_admin_queue_rows(
+            [request_id] if request_id else [], [version_id] if version_id else []
+        )
+
+
+def test_admin_rating_decision_rolls_back_when_processing_raises(monkeypatch):
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    version_id = None
+    try:
+        with SessionLocal() as db:
+            subject = models.AnonymousSubject(token_hash="admin-rating-rollback-subject")
+            rating = models.Rating(placement_id=placement_id, anonymous_subject_id=subject.id)
+            db.add_all([subject, rating])
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="pending",
+            )
+            db.add(version)
+            db.flush()
+            rating.pending_version_id = version.id
+            version_id = version.id
+            db.commit()
+
+        def failing_audit(*args, **kwargs):
+            raise RuntimeError("audit failure")
+
+        monkeypatch.setattr(services, "audit", failing_audit)
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            response = admin.post(
+                f"/admin/rating/{version_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "approve",
+                    "review_note": "Lolos.",
+                },
+                follow_redirects=True,
+            )
+            assert "belum dapat diproses" in response.text
+
+        with SessionLocal() as db:
+            version = db.get(models.RatingVersion, version_id)
+            assert version.status == "pending"
+            assert version.reviewed_by_id is None
+            rating = db.get(models.Rating, version.rating_id)
+            assert rating.pending_version_id == version_id
+            assert rating.active_version_id is None
+    finally:
+        _delete_admin_queue_rows([], [version_id] if version_id else [])
+
+
 def test_admin_venue_edit_validates_fields_and_handles_missing_venue():
     with SessionLocal() as db:
         venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
@@ -4440,6 +4639,14 @@ def test_admin_type_save_validates_status_and_handles_missing_type():
 def test_internal_routes_require_staff_and_validate_proposal_inputs():
     with SessionLocal() as db:
         spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+        chair_type = db.scalar(
+            select(models.ChairType).where(models.ChairType.name == "Tipe Punggung Satu")
+        )
+        other_brand = db.scalar(
+            select(models.Brand).where(models.Brand.name == "Merk Nusantara (Contoh)")
+        )
+        chair_type_id = chair_type.id
+        other_brand_id = other_brand.id
 
     with TestClient(app) as anonymous:
         for path in (
@@ -4488,6 +4695,16 @@ def test_internal_routes_require_staff_and_validate_proposal_inputs():
                     {"existing_venue_id": "venue-tidak-ada"},
                     "Venue lama yang dipilih tidak ditemukan",
                 ),
+                ({"venue_category": "kategori-asing"}, "Kategori venue tidak dikenali"),
+                ({"brand_id": "brand-tidak-ada"}, "Brand yang dipilih tidak ditemukan"),
+                (
+                    {"chair_type_id": "tipe-tidak-ada"},
+                    "Tipe kursi yang dipilih tidak ditemukan",
+                ),
+                (
+                    {"brand_id": other_brand_id, "chair_type_id": chair_type_id},
+                    "Tipe kursi tidak sesuai dengan brand yang dipilih",
+                ),
                 ({"address": ""}, "Venue baru wajib mempunyai alamat"),
                 ({"latitude": "bukan-angka"}, "Lintang dan bujur harus berupa angka"),
                 ({"latitude": "-1.0"}, "di luar rentang Jakarta"),
@@ -4533,6 +4750,29 @@ def test_internal_routes_require_staff_and_validate_proposal_inputs():
             )
             assert negative_quantity.status_code == 400
             assert "Kolom quantity harus berupa bilangan bulat" in negative_quantity.text
+
+            for overrides, message in (
+                ({"brand_id": "brand-tidak-ada"}, "Brand yang dipilih tidak ditemukan"),
+                (
+                    {"chair_type_id": "tipe-tidak-ada"},
+                    "Tipe kursi yang dipilih tidak ditemukan",
+                ),
+                (
+                    {"brand_id": other_brand_id, "chair_type_id": chair_type_id},
+                    "Tipe kursi tidak sesuai dengan brand yang dipilih",
+                ),
+            ):
+                response = petugas.post(
+                    placement_url,
+                    data={
+                        "csrf_token": token,
+                        "action": "replace",
+                        "effective_to": "2026-11-20",
+                        **overrides,
+                    },
+                )
+                assert response.status_code == 400, overrides
+                assert message in response.text, overrides
     finally:
         _delete_test_spot(info["spot_id"])
 

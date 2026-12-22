@@ -33,6 +33,33 @@ def test_validate_runtime_config_accepts_the_test_environment():
     assert config.validate_runtime_config() == []
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "SESSION_COOKIE_DAYS",
+        "RATE_LIMIT_LOGIN",
+        "RATE_LIMIT_REGISTER",
+        "RATE_LIMIT_RATING",
+        "RATE_LIMIT_WINDOW_MINUTES",
+        "STAGED_PHOTO_TTL_DAYS",
+        "PORT",
+    ],
+)
+def test_validate_runtime_config_reports_unparsable_numeric_env(monkeypatch, name):
+    monkeypatch.setenv(name, "not-a-number")
+
+    problems = config.validate_runtime_config()
+
+    assert any(name in problem and "integer" in problem for problem in problems)
+
+
+def test_validate_runtime_config_accepts_valid_numeric_env_strings(monkeypatch):
+    monkeypatch.setenv("PORT", "8010")
+    monkeypatch.setenv("RATE_LIMIT_LOGIN", " 12 ")
+
+    assert config.validate_runtime_config() == []
+
+
 def test_validate_runtime_config_reports_each_invalid_scalar(monkeypatch):
     monkeypatch.setattr(config, "SESSION_COOKIE_DAYS", 0)
     monkeypatch.setattr(config, "RATE_LIMIT_WINDOW_MINUTES", 0)

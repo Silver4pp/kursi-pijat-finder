@@ -8,9 +8,10 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 from starlette.datastructures import FormData, UploadFile
 
-from .. import models
+from .. import models, services
 from ..db import get_db
 from ..web import (
+    CATEGORIES,
     EXISTENCE_STATUSES,
     REQUEST_STATUS_LABELS,
     check_csrf,
@@ -185,12 +186,21 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
     existence = clean("existence_status") or "ada"
     if existence not in EXISTENCE_STATUSES:
         raise HTTPException(400, "Status keberadaan tidak dikenali")
+    venue_category = clean("venue_category") or "lainnya"
+    if venue_category not in CATEGORIES:
+        raise HTTPException(400, "Kategori venue tidak dikenali")
+    try:
+        services.validate_placement_selection(
+            db, clean("brand_id") or None, clean("chair_type_id") or None
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
     payload = {
         "venue": {
             "existing_venue_id": existing_venue_id or None,
             "name": venue_name,
-            "category": clean("venue_category") or "lainnya",
+            "category": venue_category,
             "address": clean("address"),
             "admin_city": clean("admin_city"),
             "district": clean("district"),
@@ -415,6 +425,13 @@ async def create_placement_change(
                 raise HTTPException(
                     400, f"Kolom {numeric_field} harus berupa bilangan bulat yang valid"
                 ) from exc
+    if action == "replace":
+        try:
+            services.validate_placement_selection(
+                db, clean("brand_id") or None, clean("chair_type_id") or None
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     spot = placement.spot
     payload = {

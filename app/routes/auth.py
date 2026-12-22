@@ -70,10 +70,17 @@ async def login(request: Request, db: Session = Depends(get_db)):
     # Registration stores lowercased emails, so a direct comparison keeps the
     # unique index usable.
     user = db.scalar(select(models.User).where(models.User.email == email))
-    if not user or not user.is_active or not verify_password(password, user.password_hash):
+    if user is None:
         # Burn the same PBKDF2 work for unknown emails so response time does not
         # reveal which addresses are registered.
         _verify_dummy_password(password)
+        return render(
+            request, "login.html", {"error": "Email atau kata sandi tidak cocok."}, db, 400
+        )
+    # Verify once per attempt, including inactive accounts, so timing does not
+    # distinguish active, inactive, and unknown addresses.
+    password_ok = verify_password(password, user.password_hash)
+    if not user.is_active or not password_ok:
         return render(
             request, "login.html", {"error": "Email atau kata sandi tidak cocok."}, db, 400
         )
