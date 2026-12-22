@@ -821,8 +821,6 @@ def filter_spots(db: Session, params: dict, *, venue_id: str | None = None) -> S
         ]
         if (brand_filter or payment_filter) and not matching_placements:
             continue
-        if access_filter and access_filter not in spot.access_codes:
-            continue
         searched_venue_directly = bool(q and q in spot.venue.name.lower())
         if spot.is_private_only and not access_filter and not searched_venue_directly:
             continue

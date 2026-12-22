@@ -1,0 +1,410 @@
+"""Service-layer branches: slugs, helpers, proposal apply paths, and search filters."""
+
+import json
+import logging
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import func, select
+
+from app import models, services
+from app.db import SessionLocal
+
+
+def _admin(db):
+    return db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+
+
+def _published_spot(db):
+    return db.scalar(
+        select(models.Spot)
+        .join(models.Spot.access_groups)
+        .where(
+            models.Spot.is_published.is_(True),
+            models.Spot.existence_status == "ada",
+            models.AccessGroup.code == "umum",
+        )
+        .limit(1)
+    )
+
+
+def test_unique_slug_appends_incrementing_suffix_on_collision():
+    with SessionLocal() as db:
+        seed = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        extra = models.Venue(
+            name="Venue Slug Bentrok",
+            slug="mall-demo-selatan-2",
+            category="mall",
+            address="Jl. Uji Slug 2",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+        )
+        db.add(extra)
+        db.flush()
+
+        assert services.unique_slug(db, models.Venue, seed.slug) == "mall-demo-selatan-3"
+        db.rollback()
+
+
+def test_format_and_parse_helpers_cover_empty_and_date_inputs():
+    assert services.format_decimal_id(None) == "-"
+    assert services.format_decimal_id(4.5) == "4,5"
+    assert services.parse_date(date(2026, 1, 2)) == date(2026, 1, 2)
+    assert services.parse_date("2026-01-02") == date(2026, 1, 2)
+
+
+def test_coordinate_accepts_decimal_comma_and_rejects_text():
+    assert services._coordinate("-6,2", "lintang") == -6.2
+    with pytest.raises(ValueError, match="Koordinat lintang tidak valid"):
+        services._coordinate("bukan-angka", "lintang")
+    with pytest.raises(ValueError, match="Koordinat bujur tidak valid"):
+        services._coordinate(None, "bujur")
+
+
+def test_summary_helpers_handle_empty_inputs_and_missing_chair_type():
+    with SessionLocal() as db:
+        assert services._approved_scores(db, []) == []
+        assert services._public_placements_for_types(db, []) == []
+        assert services.rating_summaries_for_types(db, []) == {}
+        assert services.rating_summary_for_placement(db, SimpleNamespace(chair_type=None)) == []
+
+
+def test_purge_stale_staged_photos_warns_when_file_cannot_be_removed(monkeypatch, caplog):
+    class BrokenPath:
+        def unlink(self, missing_ok=False):
+            raise OSError("disk locked")
+
+    monkeypatch.setattr(services, "upload_path", lambda name: BrokenPath())
+
+    with SessionLocal() as db:
+        admin = _admin(db)
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json="{}",
+            status="submitted",
+            staged_photo_name="staged-layanan-uji-hapus.jpg",
+            created_at=datetime(2020, 1, 1, tzinfo=UTC),
+        )
+        db.add(change)
+        db.commit()
+
+        try:
+            with caplog.at_level(logging.WARNING, logger="kpf"):
+                removed = services.purge_stale_staged_photos(db, 30)
+
+            assert removed >= 1
+            db.refresh(change)
+            assert change.staged_photo_name is None
+            assert "Gagal menghapus foto usulan kedaluwarsa" in caplog.text
+        finally:
+            db.delete(change)
+            db.commit()
+
+
+def test_apply_create_location_creates_named_brand_type_operator_and_photo():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        payload = {
+            "venue": {
+                "name": "Venue Layanan Uji",
+                "category": "mall",
+                "address": "Jl. Layanan 1",
+                "admin_city": "Jakarta Pusat",
+                "latitude": "-6.2",
+                "longitude": "106.8",
+            },
+            "spot": {
+                "name": "Titik Layanan Uji",
+                "floor": "2",
+                "zone_landmark": "Dekat lift",
+                "existence_status": "ada",
+                "access_groups": ["umum"],
+            },
+            "placement": {
+                "brand_name": "Merek Layanan Uji",
+                "chair_type_name": "Tipe Layanan Uji",
+                "operator_name": "Operator Layanan Uji",
+                "quantity": "2",
+                "payment_methods": ["qris"],
+            },
+            "verification": {"checked_date": "2026-11-01"},
+            "photo": {"caption": "Foto uji"},
+        }
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json=json.dumps(payload),
+            status="submitted",
+            staged_photo_name="staged-layanan-uji.jpg",
+        )
+        db.add(change)
+        db.flush()
+
+        spot, placement = services.apply_create_location(db, change, admin)
+        db.flush()
+
+        assert placement.brand.name == "Merek Layanan Uji"
+        assert placement.brand.slug == "merek-layanan-uji"
+        assert placement.chair_type.name == "Tipe Layanan Uji"
+        assert placement.chair_type.brand_id == placement.brand.id
+        assert len(placement.chair_type.body_areas) == db.scalar(
+            select(func.count()).select_from(models.BodyArea)
+        )
+        assert placement.operator.name == "Operator Layanan Uji"
+        photo = db.scalar(
+            select(models.Photo).where(models.Photo.storage_name == "staged-layanan-uji.jpg")
+        )
+        assert photo is not None
+        assert photo.status == "approved"
+        assert photo.caption == "Foto uji"
+
+        # A second placement with the same names reuses the existing brand/type.
+        reused = services._create_placement(
+            db,
+            spot.id,
+            {"brand_name": "Merek Layanan Uji", "chair_type_name": "Tipe Layanan Uji"},
+            date(2026, 11, 1),
+        )
+        db.flush()
+        assert reused.brand.id == placement.brand.id
+        assert reused.chair_type.id == placement.chair_type.id
+        db.rollback()
+
+
+def test_apply_create_location_attaches_spot_to_existing_venue():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        payload = {
+            "venue": {"existing_venue_id": venue.id},
+            "spot": {
+                "name": "Titik Venue Lama Uji",
+                "floor": "4",
+                "zone_landmark": "Dekat tangga",
+                "existence_status": "ada",
+                "access_groups": ["umum"],
+            },
+            "placement": {},
+            "verification": {"checked_date": "2026-11-01"},
+            "photo": {},
+        }
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json=json.dumps(payload),
+            status="submitted",
+        )
+        db.add(change)
+        db.flush()
+
+        spot, _ = services.apply_create_location(db, change, admin)
+        assert spot.venue_id == venue.id
+        db.rollback()
+
+
+def test_apply_spot_update_rejects_missing_target_and_stale_version():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        missing = SimpleNamespace(
+            payload_json="{}", target_spot=None, base_version=None, target_spot_id=None
+        )
+        with pytest.raises(ValueError, match="Target titik tidak ditemukan"):
+            services.apply_spot_update(db, missing, admin, "lapangan")
+
+        spot = _published_spot(db)
+        stale = SimpleNamespace(
+            payload_json=json.dumps({"changes": {}}),
+            target_spot=spot,
+            target_spot_id=spot.id,
+            base_version=spot.version + 1,
+            id="stale-request",
+            submitter_id=admin.id,
+        )
+        with pytest.raises(ValueError, match="sudah berubah"):
+            services.apply_spot_update(db, stale, admin, "lapangan")
+        db.rollback()
+
+
+def test_apply_spot_update_records_field_public_change_events():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        spot = _published_spot(db)
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="spot_update",
+            target_spot_id=spot.id,
+            payload_json=json.dumps({"changes": {"existence_status": "tidak_ada"}}),
+            status="submitted",
+            change_kind="lapangan",
+        )
+        db.add(change)
+        db.flush()
+        services.apply_spot_update(db, change, admin, "lapangan")
+        db.flush()
+        event = db.scalar(
+            select(models.PublicChangeEvent).where(
+                models.PublicChangeEvent.change_request_id == change.id
+            )
+        )
+        assert event is not None
+        assert "sudah tidak ada" in event.summary
+        db.rollback()
+
+    with SessionLocal() as db:
+        admin = _admin(db)
+        spot = _published_spot(db)
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="spot_update",
+            target_spot_id=spot.id,
+            payload_json=json.dumps({"changes": {"access_notes": "Catatan uji"}}),
+            status="submitted",
+            change_kind="lapangan",
+        )
+        db.add(change)
+        db.flush()
+        services.apply_spot_update(db, change, admin, "lapangan")
+        db.flush()
+        event = db.scalar(
+            select(models.PublicChangeEvent).where(
+                models.PublicChangeEvent.change_request_id == change.id
+            )
+        )
+        assert event is not None
+        assert "catatan akses" in event.summary
+        db.rollback()
+
+
+def test_apply_placement_change_rejects_invalid_payloads():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        placement = db.scalar(
+            select(models.Placement)
+            .where(models.Placement.effective_to.is_(None), models.Placement.is_published.is_(True))
+            .limit(1)
+        )
+
+        def request(payload: dict, target_spot_id=None):
+            return SimpleNamespace(
+                payload_json=json.dumps(payload), target_spot_id=target_spot_id, id="req-uji"
+            )
+
+        with pytest.raises(ValueError, match="Penempatan tidak ditemukan"):
+            services.apply_placement_change(
+                db, request({"placement_id": "tidak-ada", "action": "close"}), admin
+            )
+
+        other_spot = db.scalar(select(models.Spot).where(models.Spot.id != placement.spot_id))
+        with pytest.raises(ValueError, match="tidak sesuai dengan titik target"):
+            services.apply_placement_change(
+                db,
+                request(
+                    {
+                        "placement_id": placement.id,
+                        "action": "close",
+                        "effective_to": "2026-12-31",
+                    },
+                    target_spot_id=other_spot.id,
+                ),
+                admin,
+            )
+
+        with pytest.raises(ValueError, match="tidak dikenali"):
+            services.apply_placement_change(
+                db,
+                request(
+                    {
+                        "placement_id": placement.id,
+                        "action": "rename",
+                        "effective_to": "2026-12-31",
+                    }
+                ),
+                admin,
+            )
+
+        with pytest.raises(ValueError, match="Tanggal berakhir tidak valid"):
+            services.apply_placement_change(
+                db, request({"placement_id": placement.id, "action": "close"}), admin
+            )
+
+        placement.effective_to = date(2026, 1, 1)
+        with pytest.raises(ValueError, match="sudah berakhir"):
+            services.apply_placement_change(
+                db,
+                request(
+                    {
+                        "placement_id": placement.id,
+                        "action": "close",
+                        "effective_to": "2026-12-31",
+                    }
+                ),
+                admin,
+            )
+        db.rollback()
+
+
+def test_filter_spots_filters_city_and_category():
+    with SessionLocal() as db:
+        spot = _published_spot(db)
+        city = spot.venue.admin_city
+        category = spot.venue.category
+
+        by_city = services.filter_spots(db, {"city": city})
+        assert spot.id in [item.id for item in by_city.spots]
+        assert all(item.venue.admin_city == city for item in by_city.spots)
+
+        by_category = services.filter_spots(db, {"category": category})
+        assert spot.id in [item.id for item in by_category.spots]
+        assert all(item.venue.category == category for item in by_category.spots)
+
+        none_match = services.filter_spots(db, {"city": "Kota Fiktif 999"})
+        assert none_match.spots == []
+
+
+def test_filter_spots_ignores_unparsable_min_qty_and_invalid_coordinates():
+    with SessionLocal() as db:
+        baseline = services.filter_spots(db, {})
+        assert baseline.spots
+
+        invalid_qty = services.filter_spots(db, {"min_qty": "banyak"})
+        assert [item.id for item in invalid_qty.spots] == [item.id for item in baseline.spots]
+        assert invalid_qty.hidden_unknown_qty == 0
+
+        bad_coords = services.filter_spots(db, {"lat": "utara", "lng": "timur"})
+        assert [item.id for item in bad_coords.spots] == [item.id for item in baseline.spots]
+        assert bad_coords.distances == {}
+
+
+def test_filter_spots_counts_spots_hidden_by_unknown_quantity():
+    with SessionLocal() as db:
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        group = db.scalar(select(models.AccessGroup).where(models.AccessGroup.code == "umum"))
+        spot = models.Spot(
+            venue_id=venue.id,
+            name="Titik Kuantitas Kosong Uji",
+            slug="titik-kuantitas-kosong-uji",
+            floor="9",
+            zone_landmark="Dekat patokan kuantitas",
+            access_groups=[group],
+            is_published=True,
+        )
+        db.add(spot)
+        db.flush()
+        db.add(
+            models.Placement(
+                spot_id=spot.id,
+                quantity=None,
+                effective_from=date(2026, 11, 1),
+                is_published=True,
+            )
+        )
+        db.flush()
+
+        result = services.filter_spots(db, {"q": "kuantitas kosong uji", "min_qty": "5"})
+
+        assert result.spots == []
+        assert result.hidden_unknown_qty == 1
+        db.rollback()

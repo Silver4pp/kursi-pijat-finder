@@ -73,12 +73,12 @@ class SlidingWindowLimiter:
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
+        cutoff = now - self.window_seconds
         with self._lock:
             if len(self._events) > 4096:
-                for stale in [k for k, v in self._events.items() if not v]:
+                for stale in [k for k, v in self._events.items() if not v or v[-1] <= cutoff]:
                     del self._events[stale]
             events = self._events[key]
-            cutoff = now - self.window_seconds
             while events and events[0] <= cutoff:
                 events.popleft()
             if len(events) >= self.max_events:
