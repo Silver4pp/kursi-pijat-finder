@@ -57,7 +57,9 @@ def _load_placement(db: Session, placement_id: str) -> models.Placement | None:
     )
 
 
-def render_rating_page(request: Request, db: Session, placement, *, error=None, submitted=None):
+def render_rating_page(
+    request: Request, db: Session, placement, *, error=None, submitted=None, status_code=None
+):
     user = get_current_user(request, db)
     anon_subject, _ = get_anon_subject(request, db, create=False)
     own_rating = find_rating_for_subject(db, placement.id, user, anon_subject)
@@ -66,6 +68,8 @@ def render_rating_page(request: Request, db: Session, placement, *, error=None, 
         for key, value in submitted.items():
             if key.startswith("score_") and str(value) in {"1", "2", "3", "4", "5"}:
                 submitted_scores[key.removeprefix("score_")] = int(value)
+    if status_code is None:
+        status_code = 400 if error else 200
     return render(
         request,
         "rating.html",
@@ -80,7 +84,7 @@ def render_rating_page(request: Request, db: Session, placement, *, error=None, 
             "submitted_scores": submitted_scores,
         },
         db,
-        status_code=400 if error else 200,
+        status_code=status_code,
     )
 
 
@@ -151,7 +155,11 @@ async def submit_rating(placement_id: str, request: Request, db: Session = Depen
         raise HTTPException(404, "Rating untuk penempatan ini belum dibuka")
     if config.RATE_LIMIT_ENABLED and not rating_limiter.allow(f"rating:{client_ip(request)}"):
         return render_rating_page(
-            request, db, placement, error="Terlalu banyak pengiriman rating. Coba lagi nanti."
+            request,
+            db,
+            placement,
+            error="Terlalu banyak pengiriman rating. Coba lagi nanti.",
+            status_code=429,
         )
     try:
         usage_date, scores = await parse_rating_scores(request, placement)
@@ -224,6 +232,14 @@ async def correct_rating(rating_id: str, request: Request, db: Session = Depends
         or not placement.spot.venue.is_published
     ):
         raise HTTPException(404, "Rating untuk penempatan ini belum dibuka")
+    if config.RATE_LIMIT_ENABLED and not rating_limiter.allow(f"rating:{client_ip(request)}"):
+        return render_rating_page(
+            request,
+            db,
+            placement,
+            error="Terlalu banyak pengiriman rating. Coba lagi nanti.",
+            status_code=429,
+        )
     try:
         usage_date, scores = await parse_rating_scores(request, placement)
     except HTTPException as exc:

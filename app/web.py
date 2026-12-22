@@ -88,6 +88,11 @@ def client_ip(request: Request) -> str:
             if hop.strip()
         ]
         if hops:
+            # Walk from the right: the nearest trusted proxy appends the hop it
+            # actually saw, so a client-supplied prefix cannot spoof its IP.
+            for hop in reversed(hops):
+                if hop not in config.TRUSTED_PROXIES:
+                    return hop
             return hops[0]
     return host
 
@@ -180,7 +185,12 @@ def redirect_with_flash(url: str, message: str, status_code: int = 303):
 
 def check_csrf(request: Request, supplied: str | None):
     expected = request.cookies.get(CSRF_COOKIE)
-    if not expected or not supplied or not secrets.compare_digest(expected, supplied):
+    if (
+        not expected
+        or not supplied
+        # compare_digest raises TypeError for non-ASCII str inputs; bytes are safe.
+        or not secrets.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8"))
+    ):
         raise HTTPException(
             status_code=403, detail="Token formulir tidak valid. Muat ulang halaman."
         )

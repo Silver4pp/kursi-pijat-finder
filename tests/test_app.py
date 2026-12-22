@@ -563,8 +563,68 @@ def test_rating_rate_limit_blocks_submission(monkeypatch):
                 f"score_{area_id}": "4",
             },
         )
-        assert blocked.status_code == 400
+        assert blocked.status_code == 429
         assert "Terlalu banyak pengiriman rating" in blocked.text
+
+
+def test_rating_correction_rate_limit_blocks_submission(monkeypatch):
+    monkeypatch.setattr("app.config.RATE_LIMIT_ENABLED", True)
+    info = _create_spot_with_placement("rating-limit-koreksi")
+    area_id = body_area_id("punggung")
+    try:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
+            rating = models.Rating(placement_id=info["placement_id"], user_id=user.id)
+            db.add(rating)
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="approved",
+            )
+            db.add(version)
+            db.flush()
+            db.add(
+                models.RatingAreaScore(rating_version_id=version.id, body_area_id=area_id, stars=5)
+            )
+            rating.active_version_id = version.id
+            db.commit()
+            rating_id = rating.id
+
+        with TestClient(app) as user_client:
+            login(user_client, "user@example.com", "User123!")
+            user_client.get(f"/nilai/{info['placement_id']}")
+            monkeypatch.setattr("app.web.rating_limiter.max_events", 0)
+            blocked = user_client.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(user_client),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "3",
+                },
+            )
+            assert blocked.status_code == 429
+            assert "Terlalu banyak pengiriman rating" in blocked.text
+
+        with SessionLocal() as db:
+            assert db.get(models.Rating, rating_id).pending_version_id is None
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_csrf_rejects_non_ascii_token_with_403():
+    with TestClient(app) as client:
+        client.get("/masuk")
+        rejected = client.post(
+            "/masuk",
+            data={
+                "csrf_token": "salah-é",
+                "email": "user@example.com",
+                "password": "User123!",
+            },
+        )
+        assert rejected.status_code == 403
 
 
 def test_rating_page_reports_unavailable_placement_without_supported_areas():
@@ -2890,6 +2950,12 @@ def test_forwarded_header_is_ignored_unless_peer_is_trusted(monkeypatch):
     assert web.client_ip(request) == "198.51.100.9"
 
     monkeypatch.setattr(config, "TRUSTED_PROXIES", {"198.51.100.9"})
+    assert web.client_ip(request) == "203.0.113.2"
+
+    monkeypatch.setattr(config, "TRUSTED_PROXIES", {"198.51.100.9", "203.0.113.2"})
+    assert web.client_ip(request) == "203.0.113.1"
+
+    monkeypatch.setattr(config, "TRUSTED_PROXIES", {"198.51.100.9", "203.0.113.1", "203.0.113.2"})
     assert web.client_ip(request) == "203.0.113.1"
 
 
@@ -3161,10 +3227,12 @@ def test_photo_storage_name_constraint_rejects_non_staged_rows():
 
 
 def test_sensitive_pages_are_not_cached():
+    placement_id = placement_id_by_spot("area-tunggu-utara")
     with TestClient(app) as client:
         login(client, "admin@example.com", "Admin123!")
         assert client.get("/admin").headers["cache-control"] == "no-store, private"
         assert client.get("/akun/rating-saya").headers["cache-control"] == "no-store, private"
+        assert client.get(f"/nilai/{placement_id}").headers["cache-control"] == "no-store, private"
 
 
 def test_photo_serving_enforces_approval_and_internal_access():
