@@ -28,6 +28,7 @@ router = APIRouter()
 INTERNAL_REQUEST_PAGE_SIZE = 10
 INTERNAL_SPOT_PAGE_SIZE = 12
 TARIFF_TYPES = {"paket_tetap", "pilihan_durasi", "per_menit", "lainnya"}
+CONFIDENCE_LEVELS = {"kuat", "sedang", "lemah"}
 
 
 def _form_list(form: FormData, key: str) -> list[str]:
@@ -35,6 +36,28 @@ def _form_list(form: FormData, key: str) -> list[str]:
     if any(not isinstance(value, str) for value in values):
         raise HTTPException(400, f"Kolom {key} tidak boleh berupa berkas")
     return values
+
+
+def _validate_access_groups(db: Session, codes: list[str]) -> list[str]:
+    try:
+        services._resolve_access_groups(db, codes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return codes
+
+
+def _validate_checked_date(value: str) -> None:
+    try:
+        services.parse_date(value)
+    except ValueError as exc:
+        raise HTTPException(400, "Tanggal pemeriksaan tidak valid") from exc
+
+
+def _validate_verification_codes(check_method: str, confidence: str) -> None:
+    if check_method not in services.METHOD_LABELS:
+        raise HTTPException(400, "Metode pemeriksaan tidak dikenali")
+    if confidence not in CONFIDENCE_LEVELS:
+        raise HTTPException(400, "Tingkat keyakinan tidak dikenali")
 
 
 def _validate_placement_codes(cost_type: str, tariff_type: str, payment_methods: list[str]):
@@ -209,6 +232,18 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
     tariff_type = clean("tariff_type")
     payment_methods = _form_list(form, "payment_methods")
     _validate_placement_codes(cost_type, tariff_type, payment_methods)
+    access_groups = _validate_access_groups(db, _form_list(form, "access_groups") or ["umum"])
+    checked_date = clean("checked_date") or date.today().isoformat()
+    _validate_checked_date(checked_date)
+    source_published_date = clean("source_published_date")
+    if source_published_date:
+        try:
+            services.parse_date(source_published_date)
+        except ValueError as exc:
+            raise HTTPException(400, "Tanggal terbit sumber tidak valid") from exc
+    check_method = clean("check_method") or "riset_online"
+    confidence = clean("confidence") or "sedang"
+    _validate_verification_codes(check_method, confidence)
 
     payload = {
         "venue": {
@@ -230,7 +265,7 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
             "walking_directions": clean("walking_directions"),
             "access_notes": clean("access_notes"),
             "existence_status": existence,
-            "access_groups": _form_list(form, "access_groups") or ["umum"],
+            "access_groups": access_groups,
         },
         "placement": {
             "brand_id": clean("brand_id") or None,
@@ -251,10 +286,10 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
             "source_title": clean("source_title"),
             "source_url": clean("source_url"),
             "source_type": clean("source_type"),
-            "source_published_date": clean("source_published_date"),
-            "checked_date": clean("checked_date") or date.today().isoformat(),
-            "check_method": clean("check_method") or "riset_online",
-            "confidence": clean("confidence") or "sedang",
+            "source_published_date": source_published_date,
+            "checked_date": checked_date,
+            "check_method": check_method,
+            "confidence": confidence,
             "fields_supported": clean("fields_supported"),
             "research_notes": clean("research_notes"),
         },
@@ -334,6 +369,14 @@ async def create_spot_update(spot_id: str, request: Request, db: Session = Depen
     existence = clean("existence_status") or spot.existence_status
     if existence not in EXISTENCE_STATUSES:
         raise HTTPException(400, "Status keberadaan tidak dikenali")
+    access_groups = _validate_access_groups(
+        db, _form_list(form, "access_groups") or spot.access_codes
+    )
+    checked_date = clean("checked_date") or date.today().isoformat()
+    _validate_checked_date(checked_date)
+    check_method = clean("check_method") or "riset_online"
+    confidence = clean("confidence") or "sedang"
+    _validate_verification_codes(check_method, confidence)
 
     payload = {
         "changes": {
@@ -343,11 +386,11 @@ async def create_spot_update(spot_id: str, request: Request, db: Session = Depen
             "walking_directions": clean("walking_directions"),
             "access_notes": clean("access_notes"),
             "existence_status": existence,
-            "access_groups": _form_list(form, "access_groups") or spot.access_codes,
+            "access_groups": access_groups,
         },
-        "checked_date": clean("checked_date") or date.today().isoformat(),
-        "check_method": clean("check_method") or "riset_online",
-        "confidence": clean("confidence") or "sedang",
+        "checked_date": checked_date,
+        "check_method": check_method,
+        "confidence": confidence,
         "source_title": clean("source_title"),
         "source_url": clean("source_url"),
         "source_type": clean("source_type"),
@@ -383,7 +426,7 @@ def propose_placement_change(placement_id: str, request: Request, db: Session = 
             joinedload(models.Placement.spot).joinedload(models.Spot.venue),
         )
     )
-    if not placement or placement.effective_to is not None:
+    if not placement or not placement.is_active:
         raise HTTPException(404, "Penempatan aktif tidak ditemukan")
     return render(
         request,
@@ -418,7 +461,9 @@ async def create_placement_change(
     def clean(key):
         return str(form.get(key) or "").strip()
 
-    if placement.effective_to is not None:
+    if not placement.is_active:
+        if placement.effective_from and placement.effective_from > date.today():
+            raise HTTPException(400, "Penempatan belum berlaku dan tidak dapat diusulkan lagi")
         raise HTTPException(400, "Penempatan sudah berakhir dan tidak dapat diusulkan lagi")
     action = clean("action")
     if action not in {"close", "replace"}:

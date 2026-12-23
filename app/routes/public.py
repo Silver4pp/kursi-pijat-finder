@@ -245,10 +245,14 @@ def serve_photo(photo_id: str, request: Request, db: Session = Depends(get_db)):
     if not photo:
         raise HTTPException(404, "Foto tidak ditemukan")
     user = get_current_user(request, db)
-    public_ok = photo.status == "approved" and photo.intended_use in {
-        "publik",
-        "bukti_internal_dan_publik",
-    }
+    spot = photo.spot
+    public_ok = (
+        photo.status == "approved"
+        and photo.intended_use in {"publik", "bukti_internal_dan_publik"}
+        and spot.is_published
+        and spot.venue.is_published
+        and services.is_publicly_visible(spot)
+    )
     internal_ok = bool(user and user.can_input)
     if not public_ok and not internal_ok:
         raise HTTPException(403, "Foto ini tidak dapat dibuka publik")
@@ -313,7 +317,7 @@ def type_page(brand_slug: str, type_slug: str, request: Request, db: Session = D
         p
         for p in chair_type.placements
         if p.is_published
-        and p.effective_to is None
+        and p.is_active
         and p.spot.is_published
         and p.spot.venue.is_published
         and p.spot.existence_status == "ada"

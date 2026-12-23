@@ -460,7 +460,7 @@ def admin_export_spots_csv(request: Request, db: Session = Depends(get_db)):
     for spot in spots:
         venue = spot.venue
         for placement in spot.placements:
-            if not placement.is_published or placement.effective_to is not None:
+            if not placement.is_published or not placement.is_active:
                 continue
             writer.writerow(
                 _csv_row(

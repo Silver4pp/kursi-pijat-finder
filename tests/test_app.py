@@ -5274,3 +5274,397 @@ def test_rating_correction_commit_race_reports_pending_correction(monkeypatch):
             assert db.get(models.Rating, rating_id).pending_version_id is None
     finally:
         _delete_test_spot(info["spot_id"])
+
+
+def test_effective_window_applies_to_type_page_csv_and_internal_dashboard():
+    today = date.today()
+    infos = {
+        name: _create_spot_with_placement(f"jendela-{name}")
+        for name in ("aktif", "berakhir-hari-ini", "selesai", "masa-depan")
+    }
+    try:
+        with SessionLocal() as db:
+            active = db.get(models.Placement, infos["aktif"]["placement_id"])
+            active.effective_from = today
+            ends_today = db.get(models.Placement, infos["berakhir-hari-ini"]["placement_id"])
+            ends_today.effective_from = today
+            ends_today.effective_to = today
+            ended = db.get(models.Placement, infos["selesai"]["placement_id"])
+            ended.effective_to = today - timedelta(days=1)
+            future = db.get(models.Placement, infos["masa-depan"]["placement_id"])
+            future.effective_from = today + timedelta(days=1)
+            db.commit()
+
+        with TestClient(app) as public:
+            type_html = public.get("/merk/merk-aruna-contoh/tipe-punggung-satu").text
+            assert infos["aktif"]["spot_name"] in type_html
+            assert infos["berakhir-hari-ini"]["spot_name"] in type_html
+            assert infos["selesai"]["spot_name"] not in type_html
+            assert infos["masa-depan"]["spot_name"] not in type_html
+
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            internal_html = petugas.get("/internal").text
+            for name in ("aktif", "berakhir-hari-ini"):
+                assert (
+                    f'href="/internal/penempatan/{infos[name]["placement_id"]}/usulkan"'
+                    in internal_html
+                )
+            for name in ("selesai", "masa-depan"):
+                assert (
+                    f'href="/internal/penempatan/{infos[name]["placement_id"]}/usulkan"'
+                    not in internal_html
+                )
+            future_url = f"/internal/penempatan/{infos['masa-depan']['placement_id']}/usulkan"
+            assert petugas.get(future_url).status_code == 404
+            future_post = petugas.post(
+                future_url,
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "close",
+                    "effective_to": (today + timedelta(days=5)).isoformat(),
+                },
+            )
+            assert future_post.status_code == 400
+            assert "belum berlaku" in future_post.text
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            csv_body = admin.get("/admin/export/spots.csv").content.decode("utf-8-sig")
+            assert infos["aktif"]["spot_name"] in csv_body
+            assert infos["berakhir-hari-ini"]["spot_name"] in csv_body
+            assert infos["selesai"]["spot_name"] not in csv_body
+            assert infos["masa-depan"]["spot_name"] not in csv_body
+    finally:
+        for info in infos.values():
+            _delete_test_spot(info["spot_id"])
+
+
+def test_public_photo_requires_publicly_visible_spot_and_venue():
+    from app.db import UPLOAD_DIR
+
+    info = _create_spot_with_placement("foto-visibilitas")
+    storage_name = "staged-" + "d" * 32 + ".png"
+    stored_path = UPLOAD_DIR / storage_name
+    stored_path.write_bytes(b"photo-visibility")
+    photo_id = None
+    try:
+        with SessionLocal() as db:
+            photo = models.Photo(
+                spot_id=info["spot_id"],
+                storage_name=storage_name,
+                intended_use="publik",
+                status="approved",
+            )
+            db.add(photo)
+            db.commit()
+            photo_id = photo.id
+
+        with TestClient(app) as public:
+            assert public.get(f"/photos/{photo_id}").status_code == 200
+
+            with SessionLocal() as db:
+                spot = db.get(models.Spot, info["spot_id"])
+                spot.is_published = False
+                db.commit()
+            assert public.get(f"/photos/{photo_id}").status_code == 403
+
+            with SessionLocal() as db:
+                spot = db.get(models.Spot, info["spot_id"])
+                spot.is_published = True
+                spot.venue.is_published = False
+                db.commit()
+            assert public.get(f"/photos/{photo_id}").status_code == 403
+
+            with SessionLocal() as db:
+                spot = db.get(models.Spot, info["spot_id"])
+                spot.venue.is_published = True
+                private_group = db.scalar(
+                    select(models.AccessGroup).where(models.AccessGroup.code == "karyawan")
+                )
+                spot.access_groups = [private_group]
+                db.commit()
+            assert public.get(f"/photos/{photo_id}").status_code == 403
+
+        with TestClient(app) as staff:
+            login(staff, "petugas@example.com", "Petugas123!")
+            assert staff.get(f"/photos/{photo_id}").status_code == 200
+    finally:
+        stored_path.unlink(missing_ok=True)
+        if photo_id:
+            with SessionLocal() as db:
+                photo = db.get(models.Photo, photo_id)
+                if photo is not None:
+                    db.delete(photo)
+                venue = db.scalar(
+                    select(models.Venue).where(models.Venue.slug == info["venue_slug"])
+                )
+                if venue is not None:
+                    venue.is_published = True
+                db.commit()
+        _delete_test_spot(info["spot_id"])
+
+
+def test_register_flush_race_returns_duplicate_email(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    email = "race-register-flush@example.com"
+    original_flush = Session.flush
+
+    def fail_user_flush(self, *args, **kwargs):
+        if any(isinstance(obj, models.User) for obj in self.new):
+            raise IntegrityError("INSERT INTO users", {}, Exception("duplicate"))
+        return original_flush(self, *args, **kwargs)
+
+    with TestClient(app) as client:
+        client.get("/daftar")
+        data = {
+            "csrf_token": csrf(client),
+            "name": "Pendaftar Balap Flush",
+            "email": email,
+            "password": "Sandal99",
+            "confirm": "Sandal99",
+        }
+        with monkeypatch.context() as patch:
+            patch.setattr(Session, "flush", fail_user_flush)
+            response = client.post("/daftar", data=data)
+        assert response.status_code == 400
+        assert "Email sudah digunakan." in response.text
+
+    with SessionLocal() as db:
+        assert db.scalar(select(models.User).where(models.User.email == email)) is None
+
+
+def test_submit_rating_flush_race_returns_duplicate(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    info = _create_spot_with_placement("rating-race-flush")
+    area_id = body_area_id("punggung")
+    original_flush = Session.flush
+
+    def fail_rating_flush(self, *args, **kwargs):
+        if any(isinstance(obj, models.Rating) for obj in self.new):
+            raise IntegrityError("INSERT INTO ratings", {}, Exception("duplicate"))
+        return original_flush(self, *args, **kwargs)
+
+    try:
+        with TestClient(app) as anonymous:
+            assert anonymous.get(f"/nilai/{info['placement_id']}").status_code == 200
+            data = {
+                "csrf_token": csrf(anonymous),
+                "usage_date": "2026-11-02",
+                f"score_{area_id}": "4",
+            }
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "flush", fail_rating_flush)
+                response = anonymous.post(
+                    f"/nilai/{info['placement_id']}", data=data, follow_redirects=True
+                )
+            assert response.status_code == 200
+            assert "Anda sudah mempunyai rating" in response.text
+
+        with SessionLocal() as db:
+            ratings = db.scalars(
+                select(models.Rating).where(models.Rating.placement_id == info["placement_id"])
+            ).all()
+            assert ratings == []
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_rating_correction_flush_race_reports_pending_correction(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    info = _create_spot_with_placement("rating-race-koreksi-flush")
+    area_id = body_area_id("punggung")
+    original_flush = Session.flush
+
+    def fail_version_flush(self, *args, **kwargs):
+        if any(isinstance(obj, models.RatingVersion) for obj in self.new):
+            raise IntegrityError("INSERT INTO rating_versions", {}, Exception("duplicate"))
+        return original_flush(self, *args, **kwargs)
+
+    try:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
+            rating = models.Rating(placement_id=info["placement_id"], user_id=user.id)
+            db.add(rating)
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="approved",
+            )
+            db.add(version)
+            db.flush()
+            db.add(
+                models.RatingAreaScore(rating_version_id=version.id, body_area_id=area_id, stars=5)
+            )
+            rating.active_version_id = version.id
+            db.commit()
+            rating_id = rating.id
+
+        with TestClient(app) as user_client:
+            login(user_client, "user@example.com", "User123!")
+            user_client.get(f"/nilai/{info['placement_id']}")
+            data = {
+                "csrf_token": csrf(user_client),
+                "usage_date": "2026-11-02",
+                f"score_{area_id}": "3",
+            }
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "flush", fail_version_flush)
+                response = user_client.post(
+                    f"/ratings/{rating_id}/koreksi", data=data, follow_redirects=True
+                )
+            assert response.status_code == 200
+            assert "Koreksi sebelumnya masih menunggu pemeriksaan" in response.text
+
+        with SessionLocal() as db:
+            versions = db.scalars(
+                select(models.RatingVersion).where(models.RatingVersion.rating_id == rating_id)
+            ).all()
+            assert len(versions) == 1
+            assert db.get(models.Rating, rating_id).pending_version_id is None
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_pending_rating_correction_update_race_reports_pending(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    info = _create_spot_with_placement("koreksi-race-update")
+    placement_id = info["placement_id"]
+    area_id = body_area_id("punggung")
+
+    def fail_commit(self):
+        raise IntegrityError("UPDATE rating_versions", {}, Exception("duplicate"))
+
+    try:
+        with TestClient(app) as user:
+            login(user, "user@example.com", "User123!")
+            user.get(f"/nilai/{placement_id}")
+            submitted = user.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "2",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in submitted.text
+            rating_id = re.search(r"/ratings/([^/]+)/koreksi", submitted.text).group(1)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "commit", fail_commit)
+                response = user.post(
+                    f"/ratings/{rating_id}/koreksi",
+                    data={
+                        "csrf_token": csrf(user),
+                        "usage_date": "2026-11-03",
+                        f"score_{area_id}": "4",
+                    },
+                    follow_redirects=True,
+                )
+            assert response.status_code == 200
+            assert "Koreksi sebelumnya masih menunggu pemeriksaan" in response.text
+
+        with SessionLocal() as db:
+            rating = db.get(models.Rating, rating_id)
+            versions = list(rating.versions)
+            assert len(versions) == 1
+            assert versions[0].usage_date == date(2026, 11, 2)
+            assert [(s.body_area_id, s.stars) for s in versions[0].scores] == [(area_id, 2)]
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_create_proposal_rejects_invalid_access_groups_dates_method_and_confidence():
+    with SessionLocal() as db:
+        venue_id = db.scalar(
+            select(models.Venue.id).where(models.Venue.slug == "mall-demo-selatan")
+        )
+        before = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(
+                    models.ChangeRequest.kind == "create_location"
+                )
+            ).all()
+        )
+    cases = [
+        ({"access_groups": ["kode_palsu"]}, "Kelompok akses tidak dikenali"),
+        ({"checked_date": "bukan-tanggal"}, "Tanggal pemeriksaan tidak valid"),
+        ({"source_published_date": "bukan-tanggal"}, "Tanggal terbit sumber tidak valid"),
+        ({"check_method": "ngawur"}, "Metode pemeriksaan tidak dikenali"),
+        ({"confidence": "ngawur"}, "Tingkat keyakinan tidak dikenali"),
+    ]
+    with TestClient(app) as petugas:
+        login(petugas, "petugas@example.com", "Petugas123!")
+        petugas.get("/internal/usulan-baru")
+        token = csrf(petugas)
+        for extra, message in cases:
+            response = petugas.post(
+                "/internal/usulan-baru",
+                data={
+                    "csrf_token": token,
+                    "existing_venue_id": venue_id,
+                    "venue_name": "",
+                    "spot_name": "Titik uji verifikasi",
+                    "floor": "1",
+                    "zone_landmark": "Di dekat uji verifikasi",
+                    "existence_status": "ada",
+                    **extra,
+                },
+            )
+            assert response.status_code == 400, extra
+            assert message in response.text, extra
+    with SessionLocal() as db:
+        after = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(
+                    models.ChangeRequest.kind == "create_location"
+                )
+            ).all()
+        )
+        assert after == before
+
+
+def test_spot_update_rejects_invalid_access_groups_dates_method_and_confidence():
+    with SessionLocal() as db:
+        spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+        before = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(
+                    models.ChangeRequest.kind == "spot_update",
+                    models.ChangeRequest.target_spot_id == spot_id,
+                )
+            ).all()
+        )
+    cases = [
+        ({"access_groups": ["kode_palsu"]}, "Kelompok akses tidak dikenali"),
+        ({"checked_date": "bukan-tanggal"}, "Tanggal pemeriksaan tidak valid"),
+        ({"check_method": "ngawur"}, "Metode pemeriksaan tidak dikenali"),
+        ({"confidence": "ngawur"}, "Tingkat keyakinan tidak dikenali"),
+    ]
+    with TestClient(app) as petugas:
+        login(petugas, "petugas@example.com", "Petugas123!")
+        token = csrf(petugas)
+        for extra, message in cases:
+            response = petugas.post(
+                f"/internal/titik/{spot_id}/usulkan",
+                data={"csrf_token": token, "existence_status": "ada", **extra},
+            )
+            assert response.status_code == 400, extra
+            assert message in response.text, extra
+    with SessionLocal() as db:
+        after = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(
+                    models.ChangeRequest.kind == "spot_update",
+                    models.ChangeRequest.target_spot_id == spot_id,
+                )
+            ).all()
+        )
+        assert after == before

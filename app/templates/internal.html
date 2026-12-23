@@ -40,7 +40,7 @@
       <p>Lantai {{ spot.floor }} · {{ spot.name }}</p>
       <p class="muted">Versi data {{ spot.version }} · terakhir diperiksa {{ spot.last_verified_at.strftime('%d-%m-%Y') if spot.last_verified_at else '-' }}</p>
       <a class="button secondary" href="/internal/titik/{{ spot.id }}/usulkan">Usulkan perubahan</a>
-      {% for placement in spot.placements if placement.effective_to is none %}
+      {% for placement in spot.placements if placement.is_active %}
       <p class="muted">{{ placement.brand.name if placement.brand else 'Merk belum terkonfirmasi' }} · {{ placement.chair_type.name if placement.chair_type else 'Tipe belum terkonfirmasi' }} <a href="/internal/penempatan/{{ placement.id }}/usulkan">Usulkan tutup/ganti</a></p>
       {% endfor %}
     </article>

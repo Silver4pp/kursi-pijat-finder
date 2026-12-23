@@ -188,17 +188,19 @@ async def submit_rating(placement_id: str, request: Request, db: Session = Depen
         user_id=user.id if user else None,
         anonymous_subject_id=anon_subject.id if anon_subject else None,
     )
-    db.add(rating)
-    db.flush()
-    version = models.RatingVersion(rating_id=rating.id, version_no=1, usage_date=usage_date)
-    db.add(version)
-    db.flush()
-    rating.pending_version_id = version.id
-    for area_id, stars in scores:
-        db.add(
-            models.RatingAreaScore(rating_version_id=version.id, body_area_id=area_id, stars=stars)
-        )
     try:
+        db.add(rating)
+        db.flush()
+        version = models.RatingVersion(rating_id=rating.id, version_no=1, usage_date=usage_date)
+        db.add(version)
+        db.flush()
+        rating.pending_version_id = version.id
+        for area_id, stars in scores:
+            db.add(
+                models.RatingAreaScore(
+                    rating_version_id=version.id, body_area_id=area_id, stars=stars
+                )
+            )
         db.commit()
     except IntegrityError:
         # Two concurrent submissions raced the duplicate check; the unique
@@ -256,17 +258,23 @@ async def correct_rating(rating_id: str, request: Request, db: Session = Depends
 
     pending = rating.pending_version
     if pending and not rating.active_version:
-        pending.usage_date = usage_date
-        for old in list(pending.scores):
-            db.delete(old)
-        db.flush()
-        for area_id, stars in scores:
-            db.add(
-                models.RatingAreaScore(
-                    rating_version_id=pending.id, body_area_id=area_id, stars=stars
+        try:
+            pending.usage_date = usage_date
+            for old in list(pending.scores):
+                db.delete(old)
+            db.flush()
+            for area_id, stars in scores:
+                db.add(
+                    models.RatingAreaScore(
+                        rating_version_id=pending.id, body_area_id=area_id, stars=stars
+                    )
                 )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return redirect_with_flash(
+                f"/nilai/{placement.id}", "Koreksi sebelumnya masih menunggu pemeriksaan."
             )
-        db.commit()
         return redirect_with_flash(
             f"/nilai/{placement.id}", "Rating yang masih menunggu pemeriksaan telah diperbarui."
         )
@@ -276,14 +284,16 @@ async def correct_rating(rating_id: str, request: Request, db: Session = Depends
         )
     next_no = max((v.version_no for v in rating.versions), default=0) + 1
     version = models.RatingVersion(rating_id=rating.id, version_no=next_no, usage_date=usage_date)
-    db.add(version)
-    db.flush()
-    rating.pending_version_id = version.id
-    for area_id, stars in scores:
-        db.add(
-            models.RatingAreaScore(rating_version_id=version.id, body_area_id=area_id, stars=stars)
-        )
     try:
+        db.add(version)
+        db.flush()
+        rating.pending_version_id = version.id
+        for area_id, stars in scores:
+            db.add(
+                models.RatingAreaScore(
+                    rating_version_id=version.id, body_area_id=area_id, stars=stars
+                )
+            )
         db.commit()
     except IntegrityError:
         db.rollback()

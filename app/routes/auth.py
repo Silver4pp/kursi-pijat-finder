@@ -148,17 +148,17 @@ async def register(request: Request, db: Session = Depends(get_db)):
     if db.scalar(select(models.User).where(models.User.email == email)):
         return render(request, "register.html", {"error": "Email sudah digunakan."}, db, 400)
     user = models.User(name=name, email=email, password_hash=hash_password(password), role="public")
-    db.add(user)
-    db.flush()
     raw = new_token()
-    db.add(
-        models.Session(
-            user_id=user.id,
-            token_hash=token_hash(raw),
-            expires_at=session_expiry(config.SESSION_COOKIE_DAYS),
-        )
-    )
     try:
+        db.add(user)
+        db.flush()
+        db.add(
+            models.Session(
+                user_id=user.id,
+                token_hash=token_hash(raw),
+                expires_at=session_expiry(config.SESSION_COOKIE_DAYS),
+            )
+        )
         db.commit()
     except IntegrityError:
         # Two registrations raced the duplicate check; the unique index kept one.
