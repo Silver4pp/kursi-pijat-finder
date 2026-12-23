@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import and_, delete, func, literal, select
+from sqlalchemy import and_, delete, func, literal, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from . import models
@@ -244,6 +244,11 @@ def _public_placements_for_types(db: Session, chair_type_ids) -> list[models.Pla
                 models.Spot.is_published.is_(True),
                 models.Spot.existence_status == "ada",
                 models.Venue.is_published.is_(True),
+                # Private-only spots stay out of public rating summaries too.
+                or_(
+                    ~models.Spot.access_groups.any(),
+                    models.Spot.access_groups.any(models.AccessGroup.is_private.is_(False)),
+                ),
             )
         ).all()
     )

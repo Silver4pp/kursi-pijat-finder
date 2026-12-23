@@ -3083,6 +3083,91 @@ def test_type_rating_summary_ignores_placements_in_hidden_venues():
         assert after == before
 
 
+def test_type_rating_summary_ignores_private_only_spots():
+    venue_id = None
+    try:
+        with SessionLocal() as db:
+            chair_type = db.scalar(
+                select(models.ChairType).where(models.ChairType.slug == "tipe-punggung-satu")
+            )
+            area = db.scalar(select(models.BodyArea).where(models.BodyArea.code == "punggung"))
+            private_group = db.scalar(
+                select(models.AccessGroup).where(models.AccessGroup.code == "karyawan")
+            )
+            before = {
+                row["area"].code: row["summary"]["count"]
+                for row in services.rating_summary_for_type(db, chair_type)
+            }
+
+            venue = models.Venue(
+                name="Venue Privat Rating",
+                slug="venue-privat-rating",
+                category="perkantoran",
+                address="Jl. Privat",
+                admin_city="Jakarta Pusat",
+                latitude=-6.21,
+                longitude=106.82,
+                is_published=True,
+            )
+            db.add(venue)
+            db.flush()
+            venue_id = venue.id
+            spot = models.Spot(
+                venue_id=venue.id,
+                name="Titik Privat Rating",
+                slug="titik-privat-rating",
+                floor="2",
+                zone_landmark="x",
+                existence_status="ada",
+                is_published=True,
+                access_groups=[private_group],
+            )
+            db.add(spot)
+            db.flush()
+            placement = models.Placement(
+                spot_id=spot.id,
+                brand_id=chair_type.brand_id,
+                chair_type_id=chair_type.id,
+                is_published=True,
+                effective_from=models.utcnow().date(),
+                cost_type="berbayar_per_sesi",
+            )
+            db.add(placement)
+            db.flush()
+            subject = models.AnonymousSubject(token_hash="private-summary-subject")
+            db.add(subject)
+            db.flush()
+            rating = models.Rating(placement_id=placement.id, anonymous_subject_id=subject.id)
+            db.add(rating)
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=models.utcnow().date(),
+                status="approved",
+            )
+            db.add(version)
+            db.flush()
+            rating.active_version_id = version.id
+            db.add(
+                models.RatingAreaScore(rating_version_id=version.id, body_area_id=area.id, stars=5)
+            )
+            db.commit()
+
+            after = {
+                row["area"].code: row["summary"]["count"]
+                for row in services.rating_summary_for_type(db, chair_type)
+            }
+            assert after == before
+    finally:
+        if venue_id:
+            with SessionLocal() as db:
+                venue = db.get(models.Venue, venue_id)
+                if venue:
+                    db.delete(venue)
+                    db.commit()
+
+
 def test_venue_spots_api_hides_unpublished_venue():
     with SessionLocal() as db:
         venue = db.scalar(select(models.Venue).where(models.Venue.slug == "venue-tersembunyi-api"))
