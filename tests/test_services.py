@@ -104,6 +104,33 @@ def test_purge_stale_staged_photos_warns_when_file_cannot_be_removed(monkeypatch
             db.commit()
 
 
+def test_purge_stale_staged_photos_drops_unsafe_name_without_crashing():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json="{}",
+            status="submitted",
+            staged_photo_name="../tidak-aman.jpg",
+            created_at=datetime(2020, 1, 1, tzinfo=UTC),
+        )
+        db.add(change)
+        db.commit()
+        change_id = change.id
+
+        try:
+            removed = services.purge_stale_staged_photos(db, 30)
+
+            assert removed >= 1
+            assert db.get(models.ChangeRequest, change_id).staged_photo_name is None
+        finally:
+            leftover = db.get(models.ChangeRequest, change_id)
+            if leftover is not None:
+                db.delete(leftover)
+                db.commit()
+
+
 def test_apply_create_location_creates_named_brand_type_operator_and_photo():
     with SessionLocal() as db:
         admin = _admin(db)

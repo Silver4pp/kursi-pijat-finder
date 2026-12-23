@@ -7,6 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
+from fastapi import HTTPException
 from sqlalchemy import and_, delete, func, literal, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -150,6 +151,9 @@ def purge_stale_staged_photos(db: Session, ttl_days: int) -> int:
         if name:
             try:
                 upload_path(name).unlink(missing_ok=True)
+            except HTTPException:
+                # An unsafe name never pointed at a real upload; drop the reference.
+                pass
             except OSError:
                 logger.warning("Gagal menghapus foto usulan kedaluwarsa %s", name, exc_info=True)
         item.staged_photo_name = None
