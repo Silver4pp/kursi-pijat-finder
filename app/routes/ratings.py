@@ -53,6 +53,7 @@ def _load_placement(db: Session, placement_id: str) -> models.Placement | None:
             .selectinload(models.ChairType.body_areas)
             .selectinload(models.ChairTypeBodyArea.body_area),
             selectinload(models.Placement.spot).selectinload(models.Spot.venue),
+            selectinload(models.Placement.spot).selectinload(models.Spot.access_groups),
         )
     )
 
@@ -96,6 +97,7 @@ def rating_page(placement_id: str, request: Request, db: Session = Depends(get_d
         or not placement.is_published
         or not placement.spot.is_published
         or not placement.spot.venue.is_published
+        or not services.is_publicly_visible(placement.spot)
     ):
         raise HTTPException(404, "Penempatan kursi tidak ditemukan")
     if not placement.can_rate:
@@ -154,6 +156,7 @@ async def submit_rating(placement_id: str, request: Request, db: Session = Depen
         or not placement.is_published
         or not placement.spot.is_published
         or not placement.spot.venue.is_published
+        or not services.is_publicly_visible(placement.spot)
         or not placement.can_rate
     ):
         raise HTTPException(404, "Rating untuk penempatan ini belum dibuka")
@@ -236,6 +239,7 @@ async def correct_rating(rating_id: str, request: Request, db: Session = Depends
         or not placement.is_published
         or not placement.spot.is_published
         or not placement.spot.venue.is_published
+        or not services.is_publicly_visible(placement.spot)
         or not placement.can_rate
     ):
         raise HTTPException(404, "Rating untuk penempatan ini belum dibuka")

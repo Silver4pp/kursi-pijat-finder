@@ -3323,6 +3323,61 @@ def test_private_spot_is_not_exposed_on_public_pages():
         assert suggest["spots"] == []
 
 
+def test_ratings_on_private_only_spot_are_not_exposed():
+    info = _create_spot_with_placement("nilai-privat")
+    placement_id = info["placement_id"]
+    area_id = body_area_id("punggung")
+    try:
+        with TestClient(app) as user:
+            login(user, "user@example.com", "User123!")
+            user.get(f"/nilai/{placement_id}")
+            submitted = user.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "2",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in submitted.text
+            rating_id = re.search(r"/ratings/([^/]+)/koreksi", submitted.text).group(1)
+
+            with SessionLocal() as db:
+                spot = db.get(models.Spot, info["spot_id"])
+                private_group = db.scalar(
+                    select(models.AccessGroup).where(models.AccessGroup.code == "karyawan")
+                )
+                spot.access_groups = [private_group]
+                db.commit()
+
+            assert user.get(f"/nilai/{placement_id}").status_code == 404
+            correction = user.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-03",
+                    f"score_{area_id}": "4",
+                },
+            )
+            assert correction.status_code == 404
+            assert "Rating untuk penempatan ini belum dibuka" in correction.text
+
+        with TestClient(app) as client:
+            assert client.get(f"/nilai/{placement_id}").status_code == 404
+            response = client.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(client),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "4",
+                },
+            )
+            assert response.status_code == 404
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
 def test_runtime_config_blocks_insecure_production(monkeypatch):
     monkeypatch.setattr(config, "IS_PRODUCTION", True)
     monkeypatch.setattr(config, "COOKIE_SECURE", False)
