@@ -27,6 +27,7 @@ router = APIRouter()
 
 INTERNAL_REQUEST_PAGE_SIZE = 10
 INTERNAL_SPOT_PAGE_SIZE = 12
+TARIFF_TYPES = {"paket_tetap", "pilihan_durasi", "per_menit", "lainnya"}
 
 
 def _form_list(form: FormData, key: str) -> list[str]:
@@ -34,6 +35,15 @@ def _form_list(form: FormData, key: str) -> list[str]:
     if any(not isinstance(value, str) for value in values):
         raise HTTPException(400, f"Kolom {key} tidak boleh berupa berkas")
     return values
+
+
+def _validate_placement_codes(cost_type: str, tariff_type: str, payment_methods: list[str]):
+    if cost_type not in services.COST_LABELS:
+        raise HTTPException(400, "Jenis biaya tidak dikenali")
+    if tariff_type and tariff_type not in TARIFF_TYPES:
+        raise HTTPException(400, "Tipe tarif tidak dikenali")
+    if any(code not in services.PAYMENT_LABELS for code in payment_methods):
+        raise HTTPException(400, "Metode pembayaran tidak dikenali")
 
 
 @router.get("/internal")
@@ -195,6 +205,10 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    cost_type = clean("cost_type") or "belum_diketahui"
+    tariff_type = clean("tariff_type")
+    payment_methods = _form_list(form, "payment_methods")
+    _validate_placement_codes(cost_type, tariff_type, payment_methods)
 
     payload = {
         "venue": {
@@ -226,12 +240,12 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
             "operator_name": clean("operator_name"),
             "quantity": clean("quantity"),
             "quantity_basis": clean("quantity_basis"),
-            "cost_type": clean("cost_type") or "belum_diketahui",
-            "tariff_type": clean("tariff_type"),
+            "cost_type": cost_type,
+            "tariff_type": tariff_type,
             "price_idr": clean("price_idr"),
             "duration_minutes": clean("duration_minutes"),
             "price_is_starting_from": bool(form.get("price_is_starting_from")),
-            "payment_methods": _form_list(form, "payment_methods"),
+            "payment_methods": payment_methods,
         },
         "verification": {
             "source_title": clean("source_title"),
@@ -432,6 +446,10 @@ async def create_placement_change(
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        cost_type = clean("cost_type") or "belum_diketahui"
+        tariff_type = clean("tariff_type")
+        payment_methods = _form_list(form, "payment_methods")
+        _validate_placement_codes(cost_type, tariff_type, payment_methods)
 
     spot = placement.spot
     payload = {
@@ -460,12 +478,12 @@ async def create_placement_change(
             "operator_name": clean("operator_name"),
             "quantity": clean("quantity"),
             "quantity_basis": clean("quantity_basis"),
-            "cost_type": clean("cost_type") or "belum_diketahui",
-            "tariff_type": clean("tariff_type"),
+            "cost_type": cost_type,
+            "tariff_type": tariff_type,
             "price_idr": clean("price_idr"),
             "duration_minutes": clean("duration_minutes"),
             "price_is_starting_from": bool(form.get("price_is_starting_from")),
-            "payment_methods": _form_list(form, "payment_methods"),
+            "payment_methods": payment_methods,
         }
     change_request = models.ChangeRequest(
         submitter_id=user.id,

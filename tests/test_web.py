@@ -1,7 +1,7 @@
 """Web-layer helper branches: staged photos, upload paths, and model properties."""
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -107,6 +107,11 @@ def test_upload_path_rejects_resolved_path_outside_upload_dir(monkeypatch):
     assert excinfo.value.status_code == 404
 
 
-def test_placement_is_active_reflects_effective_to():
+def test_placement_is_active_reflects_effective_dates():
+    today = date.today()
     assert models.Placement(effective_to=None).is_active is True
     assert models.Placement(effective_to=date(2026, 1, 1)).is_active is False
+    assert models.Placement(effective_to=today).is_active is True
+    assert models.Placement(effective_to=today - timedelta(days=1)).is_active is False
+    assert models.Placement(effective_from=today).is_active is True
+    assert models.Placement(effective_from=today + timedelta(days=1)).is_active is False

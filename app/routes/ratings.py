@@ -124,10 +124,14 @@ async def parse_rating_scores(request: Request, placement: models.Placement):
         raise HTTPException(400, "Tanggal pemakaian berada setelah penempatan ini ditutup")
     supported = {m.body_area_id for m in placement.chair_type.supported_areas}
     scores = []
-    for key, raw in form.items():
+    seen_areas = set()
+    for key, raw in form.multi_items():
         if not key.startswith("score_") or raw in (None, ""):
             continue
         area_id = key.removeprefix("score_")
+        if area_id in seen_areas:
+            raise HTTPException(400, "Area yang dinilai hanya boleh dinilai sekali")
+        seen_areas.add(area_id)
         if area_id not in supported:
             raise HTTPException(400, "Area yang dinilai tidak didukung oleh tipe kursi ini")
         try:
@@ -230,6 +234,7 @@ async def correct_rating(rating_id: str, request: Request, db: Session = Depends
         or not placement.is_published
         or not placement.spot.is_published
         or not placement.spot.venue.is_published
+        or not placement.can_rate
     ):
         raise HTTPException(404, "Rating untuk penempatan ini belum dibuka")
     if config.RATE_LIMIT_ENABLED and not rating_limiter.allow(f"rating:{client_ip(request)}"):

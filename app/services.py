@@ -215,6 +215,16 @@ def is_publicly_visible(spot: models.Spot, *, include_private: bool = False) -> 
     return bool(spot) and (include_private or not spot.is_private_only)
 
 
+def _active_placement_predicates() -> list:
+    """SQL predicates for published placements that are effective today."""
+    today = date.today()
+    return [
+        models.Placement.is_published.is_(True),
+        models.Placement.effective_from.is_(None) | (models.Placement.effective_from <= today),
+        models.Placement.effective_to.is_(None) | (models.Placement.effective_to >= today),
+    ]
+
+
 def _public_placements_for_types(db: Session, chair_type_ids) -> list[models.Placement]:
     """Placements of the given chair types that public pages are allowed to show."""
     if not chair_type_ids:
@@ -226,8 +236,7 @@ def _public_placements_for_types(db: Session, chair_type_ids) -> list[models.Pla
             .join(models.Venue)
             .where(
                 models.Placement.chair_type_id.in_(chair_type_ids),
-                models.Placement.is_published.is_(True),
-                models.Placement.effective_to.is_(None),
+                *_active_placement_predicates(),
                 models.Spot.is_published.is_(True),
                 models.Spot.existence_status == "ada",
                 models.Venue.is_published.is_(True),
@@ -693,7 +702,7 @@ def apply_placement_change(db: Session, change_request: models.ChangeRequest, ad
 
 
 def active_placements(spot: models.Spot):
-    return [p for p in spot.placements if p.is_published and p.effective_to is None]
+    return [p for p in spot.placements if p.is_published and p.is_active]
 
 
 def serialize_placement(placement: models.Placement):
@@ -779,10 +788,7 @@ def filter_spots(db: Session, params: dict, *, venue_id: str | None = None) -> S
         stmt = stmt.where(models.Venue.category == params["category"])
     if access_filter:
         stmt = stmt.where(models.Spot.access_groups.any(models.AccessGroup.code == access_filter))
-    placement_predicates = [
-        models.Placement.is_published.is_(True),
-        models.Placement.effective_to.is_(None),
-    ]
+    placement_predicates = _active_placement_predicates()
     if brand_filter:
         placement_predicates.append(models.Placement.brand_id == brand_filter)
     # Only known codes are pushed down; unknown codes keep the Python fallback

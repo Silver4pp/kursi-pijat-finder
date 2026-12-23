@@ -263,7 +263,10 @@ class Placement(Base):
 
     @property
     def is_active(self):
-        return self.effective_to is None
+        today = date.today()
+        return (self.effective_from is None or self.effective_from <= today) and (
+            self.effective_to is None or self.effective_to >= today
+        )
 
     @property
     def payment_codes(self):

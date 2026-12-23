@@ -6,6 +6,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from math import ceil
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
@@ -414,6 +415,129 @@ def test_rating_correction_replaces_score_without_adding_a_rater():
         page = public.get(f"/nilai/{placement_id}").text
         assert "4,6" in page
         assert "berdasarkan 7 penilai" in page
+
+
+def test_rating_correction_requires_rateable_placement():
+    info = _create_spot_with_placement("koreksi-can-rate")
+    placement_id = info["placement_id"]
+    area_id = body_area_id("punggung")
+    try:
+        with TestClient(app) as user:
+            login(user, "user@example.com", "User123!")
+            user.get(f"/nilai/{placement_id}")
+            submitted = user.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "2",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in submitted.text
+            rating_id = re.search(r"/ratings/([^/]+)/koreksi", submitted.text).group(1)
+
+            with SessionLocal() as db:
+                db.get(models.Placement, placement_id).brand_id = None
+                db.commit()
+
+            correction = user.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-03",
+                    f"score_{area_id}": "4",
+                },
+            )
+            assert correction.status_code == 404
+            assert "Rating untuk penempatan ini belum dibuka" in correction.text
+
+        with SessionLocal() as db:
+            rating = db.get(models.Rating, rating_id)
+            assert len(rating.versions) == 1
+            assert [(s.body_area_id, s.stars) for s in rating.versions[0].scores] == [(area_id, 2)]
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_rating_rejects_duplicate_area_scores():
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    area_id = body_area_id("punggung")
+    with SessionLocal() as db:
+        before = len(
+            db.scalars(
+                select(models.Rating).where(models.Rating.placement_id == placement_id)
+            ).all()
+        )
+    with TestClient(app) as client:
+        client.get(f"/nilai/{placement_id}")
+        body = urlencode(
+            [
+                ("csrf_token", csrf(client)),
+                ("usage_date", "2026-11-02"),
+                (f"score_{area_id}", "4"),
+                (f"score_{area_id}", "5"),
+            ]
+        )
+        response = client.post(
+            f"/nilai/{placement_id}",
+            content=body,
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+        assert response.status_code == 400
+        assert "hanya boleh dinilai sekali" in response.text
+
+    with SessionLocal() as db:
+        after = len(
+            db.scalars(
+                select(models.Rating).where(models.Rating.placement_id == placement_id)
+            ).all()
+        )
+        assert after == before
+
+
+def test_pending_rating_correction_rejects_duplicate_area_scores():
+    info = _create_spot_with_placement("koreksi-duplikat")
+    placement_id = info["placement_id"]
+    area_id = body_area_id("punggung")
+    try:
+        with TestClient(app) as user:
+            login(user, "user@example.com", "User123!")
+            user.get(f"/nilai/{placement_id}")
+            submitted = user.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "2",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in submitted.text
+            rating_id = re.search(r"/ratings/([^/]+)/koreksi", submitted.text).group(1)
+
+            body = urlencode(
+                [
+                    ("csrf_token", csrf(user)),
+                    ("usage_date", "2026-11-03"),
+                    (f"score_{area_id}", "4"),
+                    (f"score_{area_id}", "5"),
+                ]
+            )
+            correction = user.post(
+                f"/ratings/{rating_id}/koreksi",
+                content=body,
+                headers={"content-type": "application/x-www-form-urlencoded"},
+            )
+            assert correction.status_code == 400
+            assert "hanya boleh dinilai sekali" in correction.text
+
+        with SessionLocal() as db:
+            rating = db.get(models.Rating, rating_id)
+            assert len(rating.versions) == 1
+            assert [(s.body_area_id, s.stars) for s in rating.versions[0].scores] == [(area_id, 2)]
+    finally:
+        _delete_test_spot(info["spot_id"])
 
 
 def test_search_keeps_nearby_coordinates_when_filters_are_submitted():
@@ -1163,6 +1287,100 @@ def test_create_proposal_rejects_unknown_existence_status():
         )
         assert response.status_code == 400
         assert "Status keberadaan tidak dikenali" in response.text
+
+
+def test_create_proposal_rejects_unknown_placement_codes():
+    with SessionLocal() as db:
+        venue_id = db.scalar(
+            select(models.Venue.id).where(models.Venue.slug == "mall-demo-selatan")
+        )
+    cases = [
+        ({"cost_type": "ngawur"}, "Jenis biaya tidak dikenali"),
+        ({"tariff_type": "ngawur"}, "Tipe tarif tidak dikenali"),
+        ({"payment_methods": ["ngawur"]}, "Metode pembayaran tidak dikenali"),
+    ]
+    with SessionLocal() as db:
+        before = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(
+                    models.ChangeRequest.kind == "create_location"
+                )
+            ).all()
+        )
+    with TestClient(app) as petugas:
+        login(petugas, "petugas@example.com", "Petugas123!")
+        petugas.get("/internal/usulan-baru")
+        for extra, message in cases:
+            response = petugas.post(
+                "/internal/usulan-baru",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "existing_venue_id": venue_id,
+                    "venue_name": "",
+                    "spot_name": "Titik uji kode penempatan",
+                    "floor": "1",
+                    "zone_landmark": "Di dekat uji kode penempatan",
+                    "existence_status": "ada",
+                    **extra,
+                },
+            )
+            assert response.status_code == 400
+            assert message in response.text
+        with SessionLocal() as db:
+            after = len(
+                db.scalars(
+                    select(models.ChangeRequest.id).where(
+                        models.ChangeRequest.kind == "create_location"
+                    )
+                ).all()
+            )
+        assert after == before
+
+
+def test_placement_change_rejects_unknown_placement_codes():
+    info = _create_spot_with_placement("kode-penempatan")
+    try:
+        cases = [
+            ({"cost_type": "ngawur", "payment_methods": []}, "Jenis biaya tidak dikenali"),
+            (
+                {"cost_type": "berbayar_per_sesi", "tariff_type": "ngawur"},
+                "Tipe tarif tidak dikenali",
+            ),
+            (
+                {"cost_type": "berbayar_per_sesi", "payment_methods": ["ngawur"]},
+                "Metode pembayaran tidak dikenali",
+            ),
+        ]
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            url = f"/internal/penempatan/{info['placement_id']}/usulkan"
+            petugas.get(url)
+            for extra, message in cases:
+                response = petugas.post(
+                    url,
+                    data={
+                        "csrf_token": csrf(petugas),
+                        "action": "replace",
+                        "effective_to": "2026-11-10",
+                        "brand_id": "",
+                        "chair_type_id": "",
+                        "payment_methods": [],
+                        **extra,
+                    },
+                )
+                assert response.status_code == 400
+                assert message in response.text
+        with SessionLocal() as db:
+            assert (
+                db.scalar(
+                    select(models.ChangeRequest.id).where(
+                        models.ChangeRequest.target_spot_id == info["spot_id"]
+                    )
+                )
+                is None
+            )
+    finally:
+        _delete_test_spot(info["spot_id"])
 
 
 def test_internal_proposals_reject_file_uploads_in_multiselect_fields():

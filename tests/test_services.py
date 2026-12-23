@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -398,6 +398,77 @@ def test_apply_placement_change_rejects_invalid_payloads():
                 ),
                 admin,
             )
+        db.rollback()
+
+
+def test_placement_effective_dates_govern_activity_and_public_queries():
+    today = date.today()
+    with SessionLocal() as db:
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        chair_type = db.scalar(
+            select(models.ChairType).where(models.ChairType.name == "Tipe Punggung Satu")
+        )
+        group = db.scalar(select(models.AccessGroup).where(models.AccessGroup.code == "umum"))
+        spot = models.Spot(
+            venue_id=venue.id,
+            name="Titik Masa Berlaku Uji",
+            slug="titik-masa-berlaku-uji",
+            floor="8",
+            zone_landmark="Dekat uji tanggal",
+            access_groups=[group],
+            is_published=True,
+        )
+        future_only_spot = models.Spot(
+            venue_id=venue.id,
+            name="Titik Masa Depan Uji",
+            slug="titik-masa-depan-uji",
+            floor="8",
+            zone_landmark="Dekat uji tanggal depan",
+            access_groups=[group],
+            is_published=True,
+        )
+        db.add_all([spot, future_only_spot])
+        db.flush()
+        future = models.Placement(
+            spot_id=spot.id,
+            brand_id=chair_type.brand_id,
+            chair_type_id=chair_type.id,
+            effective_from=today + timedelta(days=1),
+            is_published=True,
+        )
+        current = models.Placement(
+            spot_id=spot.id,
+            brand_id=chair_type.brand_id,
+            chair_type_id=chair_type.id,
+            effective_from=today,
+            is_published=True,
+        )
+        ended = models.Placement(
+            spot_id=spot.id,
+            brand_id=chair_type.brand_id,
+            chair_type_id=chair_type.id,
+            effective_to=today - timedelta(days=1),
+            is_published=True,
+        )
+        future_only = models.Placement(
+            spot_id=future_only_spot.id,
+            brand_id=chair_type.brand_id,
+            chair_type_id=chair_type.id,
+            effective_from=today + timedelta(days=1),
+            is_published=True,
+        )
+        db.add_all([future, current, ended, future_only])
+        db.flush()
+
+        assert services.active_placements(spot) == [current]
+        public_ids = [p.id for p in services._public_placements_for_types(db, [chair_type.id])]
+        assert current.id in public_ids
+        assert future.id not in public_ids
+        assert ended.id not in public_ids
+        by_brand = services.filter_spots(
+            db, {"q": "Titik Masa Depan Uji", "brand_id": chair_type.brand_id}
+        )
+        assert future_only_spot.id not in [item.id for item in by_brand.spots]
         db.rollback()
 
 
