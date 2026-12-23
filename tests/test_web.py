@@ -115,3 +115,15 @@ def test_placement_is_active_reflects_effective_dates():
     assert models.Placement(effective_to=today - timedelta(days=1)).is_active is False
     assert models.Placement(effective_from=today).is_active is True
     assert models.Placement(effective_from=today + timedelta(days=1)).is_active is False
+
+
+def test_flash_cookie_round_trip_and_rejects_forged_values():
+    message = "Pesan uji, dengan koma & spasi."
+    signed = web.encode_flash(message)
+    assert web.decode_flash(signed) == message
+    assert web.decode_flash(None) is None
+    assert web.decode_flash("") is None
+    assert web.decode_flash("Pesan tanpa tanda tangan") is None
+    replacement = "0" if signed[-1] != "0" else "1"
+    assert web.decode_flash(signed[:-1] + replacement) is None
+    assert web.decode_flash(signed.replace("Pesan", "Palsu")) is None

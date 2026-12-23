@@ -131,6 +131,7 @@ Variabel lingkungan yang dikenali aplikasi:
 | `COOKIE_SECURE` | `0` | Wajib `1` di produksi agar cookie hanya dikirim lewat HTTPS |
 | `COOKIE_SAMESITE` | `lax` | Kebijakan SameSite cookie (`lax`, `strict`, `none`) |
 | `SESSION_COOKIE_DAYS` | `14` | Umur cookie dan sesi login (hari) |
+| `FLASH_SECRET` | kosong | Kunci HMAC untuk menandatangani cookie flash; wajib di produksi (kosong = kunci acak per proses) |
 | `RATE_LIMIT_ENABLED` | `1` | Pembatas laju per-IP untuk form masuk, daftar, dan rating |
 | `RATE_LIMIT_LOGIN` | `10` | Percobaan masuk maksimum per jendela waktu |
 | `RATE_LIMIT_REGISTER` | `5` | Pendaftaran maksimum per jendela waktu |
@@ -146,7 +147,7 @@ Tabel di atas adalah daftar lengkap variabel yang dikenali aplikasi. Ekspor vari
 
 Pembatas laju disimpan di memori proses; jalankan satu proses Uvicorn atau pasang penyimpanan bersama bila menjalankan banyak worker. Log akses Uvicorn menyaring permintaan aset di `/static/*` supaya konsol hanya menampilkan permintaan halaman dan API. Sesi login kedaluwarsa dan subjek anonim yang tidak aktif lebih dari setahun dibersihkan otomatis saat aplikasi dimulai, begitu juga foto usulan yang melewati `STAGED_PHOTO_TTL_DAYS`.
 
-Saat `APP_ENV=production`, aplikasi **menolak menyala** bila `COOKIE_SECURE` tidak `1`, `DATABASE_URL` kosong, `RATE_LIMIT_ENABLED=0`, atau `ALLOW_DEMO_ACCOUNTS=1`. `DATABASE_URL` yang menunjuk ke database non-SQLite juga dianggap kesalahan bila `APP_ENV` tidak diset sama sekali, karena itu pertanda deploy sungguhan yang lupa mendeklarasikan mode-nya. `APP_ENV` yang diset secara eksplisit (`development` atau `production`) diperbolehkan memakai database eksternal seperti Supabase. Di produksi, `DATABASE_URL` yang tidak terjangkau juga menggagalkan start kecuali `ALLOW_DATABASE_FALLBACK=1` — aplikasi menolak menyajikan database lokal yang kosong seolah-olah data produksi ada di sana.
+Saat `APP_ENV=production`, aplikasi **menolak menyala** bila `COOKIE_SECURE` tidak `1`, `DATABASE_URL` kosong, `RATE_LIMIT_ENABLED=0`, `FLASH_SECRET` kosong, atau `ALLOW_DEMO_ACCOUNTS=1`. `DATABASE_URL` yang menunjuk ke database non-SQLite juga dianggap kesalahan bila `APP_ENV` tidak diset sama sekali, karena itu pertanda deploy sungguhan yang lupa mendeklarasikan mode-nya. `APP_ENV` yang diset secara eksplisit (`development` atau `production`) diperbolehkan memakai database eksternal seperti Supabase. Di produksi, `DATABASE_URL` yang tidak terjangkau juga menggagalkan start kecuali `ALLOW_DATABASE_FALLBACK=1` — aplikasi menolak menyajikan database lokal yang kosong seolah-olah data produksi ada di sana.
 
 ## Pendaftaran dan kata sandi
 

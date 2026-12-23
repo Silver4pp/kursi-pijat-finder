@@ -3336,8 +3336,24 @@ def test_runtime_config_blocks_insecure_production(monkeypatch):
 
     monkeypatch.setattr(config, "COOKIE_SECURE", True)
     monkeypatch.setattr(config, "ALLOW_DEMO_ACCOUNTS", False)
+    monkeypatch.setattr(config, "FLASH_SECRET", "shared-secret")
     monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/app")
     assert config.validate_runtime_config() == []
+
+
+def test_forged_flash_cookie_is_not_rendered_and_is_cleared():
+    with TestClient(app) as client:
+        for forged in ("Pesan palsu tanpa tanda tangan", "Pesan palsu.tanda-tangan-salah"):
+            client.cookies.set("kpf_flash", forged)
+            response = client.get("/")
+            assert response.status_code == 200
+            assert "Pesan palsu" not in response.text
+            set_cookie_headers = [
+                value
+                for key, value in response.headers.multi_items()
+                if key.lower() == "set-cookie" and value.startswith("kpf_flash=")
+            ]
+            assert any("Max-Age=0" in value for value in set_cookie_headers)
 
 
 def test_runtime_config_rejects_sameSite_none_without_secure_cookie(monkeypatch):

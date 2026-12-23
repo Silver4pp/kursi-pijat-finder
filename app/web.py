@@ -1,5 +1,7 @@
 """Shared web-layer helpers: constants, cookies, CSRF, flash, rendering, uploads."""
 
+import hashlib
+import hmac
 import logging
 import secrets
 from datetime import UTC, datetime
@@ -64,6 +66,26 @@ register_limiter = SlidingWindowLimiter(
 rating_limiter = SlidingWindowLimiter(
     config.RATE_LIMIT_RATING, config.RATE_LIMIT_WINDOW_MINUTES * 60
 )
+
+_FLASH_SECRET = config.FLASH_SECRET.encode("utf-8") or secrets.token_bytes(32)
+
+
+def _flash_signature(payload: str) -> str:
+    return hmac.new(_FLASH_SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def encode_flash(message: str) -> str:
+    payload = quote(message)
+    return f"{payload}.{_flash_signature(payload)}"
+
+
+def decode_flash(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    payload, separator, signature = raw.rpartition(".")
+    if not separator or not hmac.compare_digest(_flash_signature(payload), signature):
+        return None
+    return unquote(payload)
 
 
 def set_cookie(
@@ -153,11 +175,12 @@ def get_anon_subject(request: Request, db: Session, create: bool = False):
 
 def render(request: Request, template: str, context: dict, db: Session, status_code: int = 200):
     csrf = request.cookies.get(CSRF_COOKIE) or new_token()
-    flash = request.cookies.get(FLASH_COOKIE)
+    raw_flash = request.cookies.get(FLASH_COOKIE)
+    flash = decode_flash(raw_flash)
     full_context = {
         "current_user": get_current_user(request, db),
         "csrf_token": csrf,
-        "flash": unquote(flash) if flash else None,
+        "flash": flash,
         "payment_labels": services.PAYMENT_LABELS,
         "cost_labels": services.COST_LABELS,
         "method_labels": services.METHOD_LABELS,
@@ -172,14 +195,14 @@ def render(request: Request, template: str, context: dict, db: Session, status_c
         request=request, name=template, context=full_context, status_code=status_code
     )
     set_cookie(response, CSRF_COOKIE, csrf, max_age=60 * 60 * 24 * 14)
-    if flash:
+    if raw_flash:
         response.delete_cookie(FLASH_COOKIE)
     return response
 
 
 def redirect_with_flash(url: str, message: str, status_code: int = 303):
     response = RedirectResponse(url=url, status_code=status_code)
-    set_cookie(response, FLASH_COOKIE, quote(message), max_age=30)
+    set_cookie(response, FLASH_COOKIE, encode_flash(message), max_age=30)
     return response
 
 

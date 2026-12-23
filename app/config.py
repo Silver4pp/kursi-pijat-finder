@@ -34,6 +34,10 @@ ALLOW_DATABASE_FALLBACK = _env_bool("ALLOW_DATABASE_FALLBACK", not IS_PRODUCTION
 COOKIE_SECURE = _env_bool("COOKIE_SECURE")
 COOKIE_SAMESITE = os.getenv("COOKIE_SAMESITE", "lax").strip().lower() or "lax"
 SESSION_COOKIE_DAYS = _env_int("SESSION_COOKIE_DAYS", 14)
+# Signs the short-lived flash cookie. When empty, a random per-process key is
+# used; production must set a shared value so every worker verifies the same
+# signatures.
+FLASH_SECRET = os.getenv("FLASH_SECRET", "").strip()
 
 # Per-IP abuse guards for public form endpoints. Disable with RATE_LIMIT_ENABLED=0.
 RATE_LIMIT_ENABLED = _env_bool("RATE_LIMIT_ENABLED", True)
@@ -126,6 +130,11 @@ def validate_runtime_config(database_url: str | None = None) -> list[str]:
         if not RATE_LIMIT_ENABLED:
             problems.append(
                 "RATE_LIMIT_ENABLED must stay on in production (it is the brute-force guard)."
+            )
+        if not FLASH_SECRET:
+            problems.append(
+                "FLASH_SECRET must be set in production: flash cookies would otherwise be "
+                "signed with a per-process key other workers cannot verify."
             )
         if ALLOW_DEMO_ACCOUNTS:
             problems.append(
