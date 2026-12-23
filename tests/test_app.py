@@ -4337,6 +4337,33 @@ def test_admin_lists_ended_placements_and_csv_export_omits_them():
         _delete_test_spot(info["spot_id"])
 
 
+def test_admin_change_detail_renders_corrupt_payload_without_crashing():
+    with SessionLocal() as db:
+        petugas = db.scalar(select(models.User).where(models.User.email == "petugas@example.com"))
+        item = models.ChangeRequest(
+            submitter_id=petugas.id,
+            kind="spot_update",
+            payload_json="{bukan json",
+            status="submitted",
+        )
+        db.add(item)
+        db.commit()
+        request_id = item.id
+    try:
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            detail = admin.get(f"/admin/usulan/{request_id}")
+            assert detail.status_code == 200
+            assert "{bukan json" in detail.text
+            assert "bukan JSON yang valid" in detail.text
+    finally:
+        with SessionLocal() as db:
+            item = db.get(models.ChangeRequest, request_id)
+            if item is not None:
+                db.delete(item)
+                db.commit()
+
+
 def test_admin_change_decision_validates_note_action_and_kind():
     old = datetime(2000, 1, 1, tzinfo=UTC)
     request_ids: list[str] = []

@@ -180,14 +180,21 @@ def admin_change_detail(change_request_id: str, request: Request, db: Session = 
     )
     if not item:
         raise HTTPException(404, "Usulan tidak ditemukan")
-    payload = json.loads(item.payload_json)
+    try:
+        payload = json.loads(item.payload_json)
+    except json.JSONDecodeError:
+        payload_pretty = item.payload_json
+        payload_valid = False
+    else:
+        payload_pretty = json.dumps(payload, indent=2, ensure_ascii=False)
+        payload_valid = True
     return render(
         request,
         "admin_change.html",
         {
             "item": item,
-            "payload": payload,
-            "payload_pretty": json.dumps(payload, indent=2, ensure_ascii=False),
+            "payload_pretty": payload_pretty,
+            "payload_valid": payload_valid,
         },
         db,
     )

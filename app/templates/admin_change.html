@@ -10,6 +10,7 @@
 
 <section class="content-card narrow">
   <h2>Isi usulan</h2>
+  {% if not payload_valid %}<p class="notice warn">Isi usulan bukan JSON yang valid. Usulan hanya dapat dikembalikan atau ditolak.</p>{% endif %}
   <pre class="payload">{{ payload_pretty }}</pre>
   {% if item.staged_photo_name %}<p class="muted">Foto terunggah: {{ item.staged_photo_name }}. Pratinjau foto bertahap belum dibuka pada versi lokal ini.</p>{% endif %}
 </section>
