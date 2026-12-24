@@ -24,6 +24,8 @@ def _run_cli(monkeypatch, replies: list[str], argv: list[str]) -> int:
     [
         ("Sandal99", None),
         ("ñúñú1234", None),
+        ("a1" * 64, None),
+        ("a1" * 64 + "x", "maksimal 128"),
         ("Pendek1", "minimal 8"),
         ("sandalyangpanjang", "huruf dan angka"),
         ("ñúñúñúñú", "huruf dan angka"),

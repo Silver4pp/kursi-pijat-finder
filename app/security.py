@@ -4,11 +4,13 @@ import re
 import secrets
 import threading
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from datetime import UTC, datetime, timedelta
 
 PBKDF2_ITERATIONS = 310_000
 MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_LENGTH = 128
+MAX_TRACKED_KEYS = 4096
 
 
 def utcnow():
@@ -22,6 +24,8 @@ def validate_password(password: str) -> str | None:
     """
     if len(password) < MIN_PASSWORD_LENGTH:
         return f"Kata sandi minimal {MIN_PASSWORD_LENGTH} karakter."
+    if len(password) > MAX_PASSWORD_LENGTH:
+        return f"Kata sandi maksimal {MAX_PASSWORD_LENGTH} karakter."
     if not any(ch.isalpha() for ch in password) or not re.search(r"\d", password):
         return "Kata sandi harus mengandung huruf dan angka."
     return None
@@ -65,20 +69,35 @@ class SlidingWindowLimiter:
     app runs behind several workers.
     """
 
-    def __init__(self, max_events: int, window_seconds: float):
+    def __init__(self, max_events: int, window_seconds: float, max_keys: int = MAX_TRACKED_KEYS):
         self.max_events = max_events
         self.window_seconds = window_seconds
-        self._events: dict[str, deque[float]] = defaultdict(deque)
+        self.max_keys = max_keys
+        # Ordered from least to most recently attempted so the cap can evict
+        # the oldest bucket in O(1) when new keys keep arriving.
+        self._events: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
         cutoff = now - self.window_seconds
         with self._lock:
-            if len(self._events) > 4096:
-                for stale in [k for k, v in self._events.items() if not v or v[-1] <= cutoff]:
-                    del self._events[stale]
-            events = self._events[key]
+            events = self._events.get(key)
+            if events is None:
+                if len(self._events) >= self.max_keys:
+                    # Prefer dropping expired buckets from the oldest end before
+                    # evicting the least recently used active bucket.
+                    while self._events:
+                        oldest = self._events[next(iter(self._events))]
+                        if oldest and oldest[-1] > cutoff:
+                            break
+                        self._events.popitem(last=False)
+                    if len(self._events) >= self.max_keys:
+                        self._events.popitem(last=False)
+                events = deque()
+                self._events[key] = events
+            else:
+                self._events.move_to_end(key)
             while events and events[0] <= cutoff:
                 events.popleft()
             if len(events) >= self.max_events:
