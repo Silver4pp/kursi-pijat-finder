@@ -727,3 +727,12 @@ def test_filter_spots_counts_spots_hidden_by_unknown_quantity():
         assert result.spots == []
         assert result.hidden_unknown_qty == 1
         db.rollback()
+
+
+def test_mechanism_labels_define_supported_mechanism_codes():
+    assert services.MECHANISM_LABELS == {
+        "roller": "Roller",
+        "kantung_udara": "Kantung udara",
+        "roller_dan_kantung_udara": "Roller dan kantung udara",
+        "lainnya": "Lainnya",
+    }

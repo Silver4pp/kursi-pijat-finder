@@ -2214,6 +2214,26 @@ def test_admin_type_edit_query_count_does_not_grow_per_body_area():
                 db.commit()
 
 
+def test_admin_type_edit_renders_mechanism_options_from_service_constant(monkeypatch):
+    monkeypatch.setattr(services, "MECHANISM_LABELS", {"roller": "Roller"})
+    with TestClient(app) as admin:
+        login(admin, "admin@example.com", "Admin123!")
+        with SessionLocal() as db:
+            brand = db.scalar(select(models.Brand).where(models.Brand.slug == "merk-aruna-contoh"))
+            chair_type = db.scalar(
+                select(models.ChairType).where(
+                    models.ChairType.brand_id == brand.id,
+                    models.ChairType.slug == "tipe-punggung-satu",
+                )
+            )
+            chair_type_id = chair_type.id
+        page = admin.get(f"/admin/master-tipe/{chair_type_id}")
+        assert page.status_code == 200
+        assert 'value="roller"' in page.text
+        assert ">Roller<" in page.text
+        assert 'value="kantung_udara"' not in page.text
+
+
 def test_internal_new_proposal_query_count_does_not_grow_per_chair_type():
     brand_id = chair_type_id = None
     with TestClient(app) as staff:
