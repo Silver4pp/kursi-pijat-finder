@@ -301,9 +301,16 @@ async def correct_rating(rating_id: str, request: Request, db: Session = Depends
         db.commit()
     except IntegrityError:
         db.rollback()
-        return redirect_with_flash(
-            f"/nilai/{placement.id}", "Koreksi sebelumnya masih menunggu pemeriksaan."
+        pending_now = db.scalar(
+            select(models.Rating.pending_version_id).where(models.Rating.id == rating_id)
         )
+        if pending_now:
+            message = "Koreksi sebelumnya masih menunggu pemeriksaan."
+        else:
+            message = (
+                "Koreksi gagal disimpan karena bentrok dengan pengiriman lain. Silakan coba lagi."
+            )
+        return redirect_with_flash(f"/nilai/{placement.id}", message)
     return redirect_with_flash(
         f"/nilai/{placement.id}",
         "Koreksi terkirim. Rating lama tetap dihitung sampai koreksi disetujui.",

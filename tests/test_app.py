@@ -5560,7 +5560,7 @@ def test_submit_rating_commit_race_returns_duplicate(monkeypatch):
         _delete_test_spot(info["spot_id"])
 
 
-def test_rating_correction_commit_race_reports_pending_correction(monkeypatch):
+def test_rating_correction_commit_race_without_pending_reports_conflict(monkeypatch):
     from sqlalchemy.exc import IntegrityError
 
     info = _create_spot_with_placement("rating-race-koreksi")
@@ -5604,7 +5604,7 @@ def test_rating_correction_commit_race_reports_pending_correction(monkeypatch):
                     f"/ratings/{rating_id}/koreksi", data=data, follow_redirects=True
                 )
             assert response.status_code == 200
-            assert "Koreksi sebelumnya masih menunggu pemeriksaan" in response.text
+            assert "Koreksi gagal disimpan karena bentrok dengan pengiriman lain" in response.text
 
         with SessionLocal() as db:
             versions = db.scalars(
@@ -5812,7 +5812,7 @@ def test_submit_rating_flush_race_returns_duplicate(monkeypatch):
         _delete_test_spot(info["spot_id"])
 
 
-def test_rating_correction_flush_race_reports_pending_correction(monkeypatch):
+def test_rating_correction_flush_race_without_pending_reports_conflict(monkeypatch):
     from sqlalchemy.exc import IntegrityError
 
     info = _create_spot_with_placement("rating-race-koreksi-flush")
@@ -5859,7 +5859,7 @@ def test_rating_correction_flush_race_reports_pending_correction(monkeypatch):
                     f"/ratings/{rating_id}/koreksi", data=data, follow_redirects=True
                 )
             assert response.status_code == 200
-            assert "Koreksi sebelumnya masih menunggu pemeriksaan" in response.text
+            assert "Koreksi gagal disimpan karena bentrok dengan pengiriman lain" in response.text
 
         with SessionLocal() as db:
             versions = db.scalars(
@@ -5867,6 +5867,83 @@ def test_rating_correction_flush_race_reports_pending_correction(monkeypatch):
             ).all()
             assert len(versions) == 1
             assert db.get(models.Rating, rating_id).pending_version_id is None
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_rating_correction_flush_race_with_concurrent_pending_reports_pending(monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+
+    info = _create_spot_with_placement("rating-race-koreksi-pending")
+    area_id = body_area_id("punggung")
+    original_flush = Session.flush
+    triggered = False
+
+    try:
+        with SessionLocal() as db:
+            user = db.scalar(select(models.User).where(models.User.email == "user@example.com"))
+            rating = models.Rating(placement_id=info["placement_id"], user_id=user.id)
+            db.add(rating)
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="approved",
+            )
+            db.add(version)
+            db.flush()
+            db.add(
+                models.RatingAreaScore(rating_version_id=version.id, body_area_id=area_id, stars=5)
+            )
+            rating.active_version_id = version.id
+            db.commit()
+            rating_id = rating.id
+
+        def concurrent_pending_flush(self, *args, **kwargs):
+            nonlocal triggered
+            if not triggered and any(isinstance(obj, models.RatingVersion) for obj in self.new):
+                triggered = True
+                with SessionLocal() as other:
+                    pending = models.RatingVersion(
+                        rating_id=rating_id,
+                        version_no=2,
+                        usage_date=date(2026, 11, 3),
+                        status="pending",
+                    )
+                    other.add(pending)
+                    other.flush()
+                    other.get(models.Rating, rating_id).pending_version_id = pending.id
+                    other.add(
+                        models.RatingAreaScore(
+                            rating_version_id=pending.id, body_area_id=area_id, stars=4
+                        )
+                    )
+                    other.commit()
+                raise IntegrityError("INSERT INTO rating_versions", {}, Exception("duplicate"))
+            return original_flush(self, *args, **kwargs)
+
+        with TestClient(app) as user_client:
+            login(user_client, "user@example.com", "User123!")
+            user_client.get(f"/nilai/{info['placement_id']}")
+            data = {
+                "csrf_token": csrf(user_client),
+                "usage_date": "2026-11-02",
+                f"score_{area_id}": "3",
+            }
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "flush", concurrent_pending_flush)
+                response = user_client.post(
+                    f"/ratings/{rating_id}/koreksi", data=data, follow_redirects=True
+                )
+            assert response.status_code == 200
+            assert "Koreksi sebelumnya masih menunggu pemeriksaan" in response.text
+
+        with SessionLocal() as db:
+            rating = db.get(models.Rating, rating_id)
+            assert rating.pending_version is not None
+            assert rating.pending_version.version_no == 2
+            assert rating.pending_version.usage_date == date(2026, 11, 3)
     finally:
         _delete_test_spot(info["spot_id"])
 
