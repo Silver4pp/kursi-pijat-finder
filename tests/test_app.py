@@ -5083,6 +5083,12 @@ def test_admin_venue_edit_validates_fields_and_handles_missing_venue():
             follow_redirects=True,
         )
         assert "di luar rentang Jakarta" in out_of_range.text
+        too_long = admin.post(
+            f"/admin/venue/{venue_id}/edit",
+            data={**base, "name": "N" * 201},
+            follow_redirects=True,
+        )
+        assert "Kolom name maksimal 200 karakter" in too_long.text
 
     with SessionLocal() as db:
         venue = db.get(models.Venue, venue_id)
@@ -5331,6 +5337,64 @@ def test_internal_routes_require_staff_and_validate_proposal_inputs():
                 )
                 assert response.status_code == 400, overrides
                 assert message in response.text, overrides
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_proposal_routes_reject_oversized_text_fields():
+    with SessionLocal() as db:
+        venue_id = db.scalar(
+            select(models.Venue.id).where(models.Venue.slug == "mall-demo-selatan")
+        )
+        spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+    info = _create_spot_with_placement("teks-panjang")
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            petugas.get("/internal/usulan-baru")
+            token = csrf(petugas)
+            base = {
+                "csrf_token": token,
+                "existing_venue_id": venue_id,
+                "venue_name": "",
+                "spot_name": "Titik uji teks",
+                "floor": "1",
+                "zone_landmark": "Dekat uji teks",
+                "existence_status": "ada",
+            }
+            for overrides, message in (
+                ({"spot_name": "x" * 201}, "Kolom name maksimal 200 karakter"),
+                ({"venue_name": "x" * 201}, "Kolom name maksimal 200 karakter"),
+                ({"floor": "x" * 51}, "Kolom floor maksimal 50 karakter"),
+                ({"source_title": "x" * 301}, "Kolom source_title maksimal 300 karakter"),
+                ({"photo_caption": "x" * 301}, "Kolom caption maksimal 300 karakter"),
+            ):
+                response = petugas.post("/internal/usulan-baru", data={**base, **overrides})
+                assert response.status_code == 400, overrides
+                assert message in response.text, overrides
+
+            spot_response = petugas.post(
+                f"/internal/titik/{spot_id}/usulkan",
+                data={
+                    "csrf_token": token,
+                    "existence_status": "ada",
+                    "zone_landmark": "x" * 301,
+                },
+            )
+            assert spot_response.status_code == 400
+            assert "Kolom zone_landmark maksimal 300 karakter" in spot_response.text
+
+            placement_response = petugas.post(
+                f"/internal/penempatan/{info['placement_id']}/usulkan",
+                data={
+                    "csrf_token": token,
+                    "action": "replace",
+                    "effective_to": date.today().isoformat(),
+                    "operator_name": "x" * 151,
+                },
+            )
+            assert placement_response.status_code == 400
+            assert "Kolom operator_name maksimal 150 karakter" in placement_response.text
     finally:
         _delete_test_spot(info["spot_id"])
 

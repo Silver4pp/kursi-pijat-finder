@@ -80,6 +80,13 @@ def _validate_placement_codes(cost_type: str, tariff_type: str, payment_methods:
         raise HTTPException(400, "Metode pembayaran tidak dikenali")
 
 
+def _validate_payload(validator, payload: dict) -> None:
+    try:
+        validator(payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.get("/internal")
 def internal_dashboard(request: Request, db: Session = Depends(get_db)):
     user, response = require_user(request, db, roles={"data_entry", "admin"})
@@ -302,12 +309,13 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
         },
     }
     photo_upload = form.get("photo")
-    staged_name = None
     # form.get() returns starlette's UploadFile (the base of fastapi.UploadFile),
     # so isinstance() must target that class to match.
-    if isinstance(photo_upload, UploadFile) and photo_upload.filename:
-        staged_name = save_staged_photo(photo_upload)
+    has_photo = isinstance(photo_upload, UploadFile) and bool(photo_upload.filename)
+    if has_photo:
         payload["photo"]["original_name"] = photo_upload.filename
+    _validate_payload(services.validate_create_location_payload, payload)
+    staged_name = save_staged_photo(photo_upload) if has_photo else None
 
     change_request = models.ChangeRequest(
         submitter_id=user.id,
@@ -399,6 +407,7 @@ async def create_spot_update(spot_id: str, request: Request, db: Session = Depen
         "fields_supported": clean("fields_supported"),
         "notes": clean("notes"),
     }
+    _validate_payload(services.validate_spot_update_payload, payload)
     change_request = models.ChangeRequest(
         submitter_id=user.id,
         kind="spot_update",
@@ -523,6 +532,7 @@ async def create_placement_change(
             "price_is_starting_from": form_checkbox(form, "price_is_starting_from"),
             "payment_methods": payment_methods,
         }
+    _validate_payload(services.validate_placement_change_payload, payload)
     change_request = models.ChangeRequest(
         submitter_id=user.id,
         kind=f"placement_{action}",

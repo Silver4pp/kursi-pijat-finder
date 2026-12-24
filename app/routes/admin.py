@@ -342,6 +342,19 @@ async def admin_venue_save(venue_id: str, request: Request, db: Session = Depend
             f"/admin/venue/{venue.id}/edit",
             "Koordinat venue berada di luar rentang Jakarta yang diharapkan.",
         )
+    try:
+        services.validate_text_fields(
+            {
+                "name": name,
+                "address": address,
+                "admin_city": admin_city,
+                "district": clean("district"),
+                "opening_hours": clean("opening_hours"),
+            },
+            "venue",
+        )
+    except ValueError as exc:
+        return redirect_with_flash(f"/admin/venue/{venue.id}/edit", str(exc))
 
     old_name = venue.name
     venue.name = name

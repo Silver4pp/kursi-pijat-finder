@@ -21,6 +21,58 @@ logger = logging.getLogger("kpf")
 RATING_VISIBILITY_MIN = 5
 MAX_INTEGER_FIELD = 2_147_483_647
 
+# Maximum lengths mirrored from the String columns in models.py. Checking them
+# in the service layer keeps oversized proposal payloads from failing later on
+# PostgreSQL when an admin applies the proposal.
+TEXT_FIELD_LIMITS = {
+    "venue": {
+        "name": 200,
+        "category": 50,
+        "address": 400,
+        "admin_city": 80,
+        "district": 100,
+        "opening_hours": 300,
+    },
+    "spot": {
+        "name": 200,
+        "floor": 50,
+        "zone_landmark": 300,
+        "recommended_entrance": 150,
+        "access_notes": 300,
+        "existence_status": 20,
+    },
+    "spot_changes": {
+        "floor": 50,
+        "zone_landmark": 300,
+        "recommended_entrance": 150,
+        "access_notes": 300,
+        "existence_status": 20,
+    },
+    "placement": {
+        "brand_name": 120,
+        "chair_type_name": 150,
+        "operator_name": 150,
+        "quantity_basis": 50,
+        "cost_type": 40,
+        "tariff_type": 40,
+        "payment_methods": 300,
+    },
+    "verification": {
+        "source_title": 300,
+        "source_url": 600,
+        "source_type": 60,
+        "fields_supported": 400,
+        "check_method": 50,
+        "confidence": 20,
+    },
+    "photo": {
+        "original_name": 300,
+        "intended_use": 40,
+        "caption": 300,
+        "license_note": 400,
+    },
+}
+
 PAYMENT_LABELS = {
     "uang_tunai": "Uang tunai",
     "koin": "Koin",
@@ -352,6 +404,36 @@ def parse_bounded_int(value, field_name: str) -> int:
     return parsed
 
 
+def validate_text_fields(values: dict, group: str) -> None:
+    """Reject text values longer than the matching database column allows."""
+    for field_name, max_length in TEXT_FIELD_LIMITS[group].items():
+        value = values.get(field_name)
+        if value is None:
+            continue
+        text = (
+            ";".join(str(item) for item in value)
+            if isinstance(value, (list, tuple))
+            else str(value)
+        )
+        if len(text) > max_length:
+            raise ValueError(f"Kolom {field_name} maksimal {max_length} karakter")
+
+
+def validate_create_location_payload(payload: dict) -> None:
+    for group in ("venue", "spot", "placement", "verification", "photo"):
+        validate_text_fields(payload.get(group) or {}, group)
+
+
+def validate_spot_update_payload(payload: dict) -> None:
+    validate_text_fields(payload.get("changes") or {}, "spot_changes")
+    validate_text_fields(payload, "verification")
+
+
+def validate_placement_change_payload(payload: dict) -> None:
+    if payload.get("action") == "replace":
+        validate_text_fields(payload.get("replacement") or {}, "placement")
+
+
 def _resolve_access_groups(db: Session, codes) -> list[models.AccessGroup]:
     """Map access codes to groups and reject codes that no longer exist."""
     wanted = []
@@ -410,6 +492,7 @@ def _create_placement(
     db: Session, spot_id: str, placement_data: dict, effective_from: date
 ) -> models.Placement:
     """Create one published placement row from a proposal payload block."""
+    validate_text_fields(placement_data, "placement")
     brand, chair_type = validate_placement_selection(
         db, placement_data.get("brand_id"), placement_data.get("chair_type_id")
     )
@@ -477,6 +560,7 @@ def _create_placement(
 
 def apply_create_location(db: Session, change_request: models.ChangeRequest, admin: models.User):
     payload = json.loads(change_request.payload_json)
+    validate_create_location_payload(payload)
     venue_data = payload.get("venue") or {}
     venue = None
     if venue_data.get("existing_venue_id"):
@@ -575,6 +659,7 @@ def apply_spot_update(
     db: Session, change_request: models.ChangeRequest, admin: models.User, change_kind: str
 ):
     payload = json.loads(change_request.payload_json)
+    validate_spot_update_payload(payload)
     spot = change_request.target_spot
     if spot is None:
         raise ValueError("Target titik tidak ditemukan")
@@ -672,6 +757,7 @@ def apply_spot_update(
 def apply_placement_change(db: Session, change_request: models.ChangeRequest, admin: models.User):
     """Close a placement or retire it in favour of a replacement placement."""
     payload = json.loads(change_request.payload_json)
+    validate_placement_change_payload(payload)
     placement = db.get(models.Placement, payload.get("placement_id"))
     if placement is None:
         raise ValueError("Penempatan tidak ditemukan")

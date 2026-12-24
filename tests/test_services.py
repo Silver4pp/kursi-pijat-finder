@@ -387,6 +387,129 @@ def test_create_placement_rejects_invalid_bounded_numeric_fields():
         db.rollback()
 
 
+def test_text_field_limits_accept_boundary_values_and_reject_overflow():
+    assert services.validate_text_fields({"name": "x" * 200, "district": None}, "venue") is None
+    with pytest.raises(ValueError, match="Kolom name maksimal 200 karakter"):
+        services.validate_text_fields({"name": "x" * 201}, "venue")
+
+
+@pytest.mark.parametrize(
+    ("section", "field_name", "max_length"),
+    [
+        ("venue", "name", 200),
+        ("spot", "floor", 50),
+        ("placement", "quantity_basis", 50),
+        ("verification", "source_url", 600),
+        ("photo", "license_note", 400),
+    ],
+)
+def test_apply_create_location_rejects_oversized_text_fields(section, field_name, max_length):
+    with SessionLocal() as db:
+        admin = _admin(db)
+        payload = {
+            "venue": {
+                "name": "Venue Teks Uji",
+                "category": "mall",
+                "address": "Jl. Teks Uji",
+                "admin_city": "Jakarta Pusat",
+                "latitude": "-6.2",
+                "longitude": "106.8",
+            },
+            "spot": {
+                "name": "Titik Teks Uji",
+                "floor": "1",
+                "zone_landmark": "Dekat teks",
+                "existence_status": "ada",
+                "access_groups": ["umum"],
+            },
+            "placement": {},
+            "verification": {"checked_date": "2026-11-01"},
+            "photo": {},
+        }
+        payload[section][field_name] = "x" * (max_length + 1)
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json=json.dumps(payload),
+            status="submitted",
+        )
+        db.add(change)
+        db.flush()
+
+        with pytest.raises(ValueError, match=f"Kolom {field_name} maksimal {max_length} karakter"):
+            services.apply_create_location(db, change, admin)
+        db.rollback()
+
+
+@pytest.mark.parametrize(
+    ("payload_key", "field_name", "max_length"),
+    [
+        ("changes", "zone_landmark", 300),
+        ("payload", "source_title", 300),
+    ],
+)
+def test_apply_spot_update_rejects_oversized_text_fields(payload_key, field_name, max_length):
+    with SessionLocal() as db:
+        admin = _admin(db)
+        spot = _published_spot(db)
+        payload = {"changes": {}}
+        if payload_key == "changes":
+            payload["changes"][field_name] = "x" * (max_length + 1)
+        else:
+            payload[field_name] = "x" * (max_length + 1)
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="spot_update",
+            target_spot_id=spot.id,
+            payload_json=json.dumps(payload),
+            status="submitted",
+        )
+        db.add(change)
+        db.flush()
+
+        with pytest.raises(ValueError, match=f"Kolom {field_name} maksimal {max_length} karakter"):
+            services.apply_spot_update(db, change, admin, "lapangan")
+        db.rollback()
+
+
+def test_every_proposal_apply_path_rejects_oversized_text_fields():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        spot = _published_spot(db)
+        placement = db.scalar(
+            select(models.Placement)
+            .where(models.Placement.effective_to.is_(None), models.Placement.is_published.is_(True))
+            .limit(1)
+        )
+        placement_request = SimpleNamespace(
+            payload_json=json.dumps(
+                {
+                    "placement_id": placement.id,
+                    "action": "replace",
+                    "effective_to": "2026-12-31",
+                    "replacement": {"brand_name": "x" * 121},
+                }
+            ),
+            target_spot_id=None,
+            id="req-teks",
+        )
+        with pytest.raises(ValueError, match="Kolom brand_name maksimal 120 karakter"):
+            services.apply_placement_change(db, placement_request, admin)
+        db.rollback()
+
+        spot = _published_spot(db)
+        with pytest.raises(ValueError, match="Kolom operator_name maksimal 150 karakter"):
+            services._create_placement(db, spot.id, {"operator_name": "x" * 151}, date(2026, 11, 1))
+        db.rollback()
+
+        spot = _published_spot(db)
+        with pytest.raises(ValueError, match="Kolom payment_methods maksimal 300 karakter"):
+            services._create_placement(
+                db, spot.id, {"payment_methods": ["qris"] * 76}, date(2026, 11, 1)
+            )
+        db.rollback()
+
+
 def test_apply_placement_change_rejects_invalid_payloads():
     with SessionLocal() as db:
         admin = _admin(db)
