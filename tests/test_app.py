@@ -1198,6 +1198,20 @@ def test_register_rejects_fields_longer_than_schema_limits():
             assert oversized_email.status_code == 400
             assert "terlalu panjang" in oversized_email.text
 
+            both_invalid = client.post(
+                "/daftar",
+                data={
+                    **base,
+                    "name": "A" * 121,
+                    "email": long_name_email,
+                    "password": "pendek",
+                    "confirm": "pendek",
+                },
+                follow_redirects=False,
+            )
+            assert both_invalid.status_code == 400
+            assert "terlalu panjang" in both_invalid.text
+
         with SessionLocal() as db:
             assert (
                 db.scalar(select(models.User).where(models.User.email == long_name_email)) is None
@@ -5146,7 +5160,7 @@ def test_admin_type_save_validates_status_and_handles_missing_type():
                 data={
                     "csrf_token": csrf(admin),
                     f"status_{mapping_id}": "didukung",
-                    f"mechanism_{mapping_id}": "rol",
+                    f"mechanism_{mapping_id}": "roller",
                     f"source_{mapping_id}": "Brosur resmi",
                 },
                 follow_redirects=True,
@@ -5156,7 +5170,7 @@ def test_admin_type_save_validates_status_and_handles_missing_type():
         with SessionLocal() as db:
             mapping = db.get(models.ChairTypeBodyArea, mapping_id)
             assert mapping.support_status == "didukung"
-            assert mapping.mechanism == "rol"
+            assert mapping.mechanism == "roller"
             assert mapping.source_note == "Brosur resmi"
             assert mapping.confirmed_at == date.today()
     finally:
@@ -5175,6 +5189,241 @@ def test_admin_type_save_validates_status_and_handles_missing_type():
             ).all():
                 db.delete(log)
             db.commit()
+
+
+def test_admin_type_save_rejects_invalid_mechanism_and_oversized_text():
+    with SessionLocal() as db:
+        brand = models.Brand(name="Merk Uji Mekanisme", slug="merk-uji-mekanisme")
+        chair_type = models.ChairType(
+            brand=brand, name="Tipe Uji Mekanisme", slug="tipe-uji-mekanisme"
+        )
+        db.add_all([brand, chair_type])
+        db.flush()
+        areas = {
+            area.code: area
+            for area in db.scalars(
+                select(models.BodyArea).where(models.BodyArea.code.in_(["punggung", "leher_bahu"]))
+            ).all()
+        }
+        first = models.ChairTypeBodyArea(
+            chair_type_id=chair_type.id,
+            body_area_id=areas["punggung"].id,
+            support_status="belum_dikonfirmasi",
+        )
+        second = models.ChairTypeBodyArea(
+            chair_type_id=chair_type.id,
+            body_area_id=areas["leher_bahu"].id,
+            support_status="belum_dikonfirmasi",
+        )
+        db.add_all([first, second])
+        db.commit()
+        chair_type_id = chair_type.id
+        brand_id = brand.id
+        first_id, second_id = first.id, second.id
+
+    def assert_untouched():
+        with SessionLocal() as db:
+            for mapping_id in (first_id, second_id):
+                mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+                assert mapping.support_status == "belum_dikonfirmasi"
+                assert mapping.mechanism is None
+                assert mapping.source_note is None
+
+    try:
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            unknown = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={
+                    "csrf_token": csrf(admin),
+                    f"status_{first_id}": "didukung",
+                    f"mechanism_{first_id}": "rol",
+                    f"source_{first_id}": "Brosur resmi",
+                },
+                follow_redirects=False,
+            )
+            assert unknown.status_code == 400
+            assert "Mekanisme area tidak valid" in unknown.text
+            assert_untouched()
+
+            long_mechanism = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={
+                    "csrf_token": csrf(admin),
+                    f"status_{first_id}": "didukung",
+                    f"mechanism_{first_id}": "m" * 51,
+                },
+                follow_redirects=False,
+            )
+            assert long_mechanism.status_code == 400
+            assert "Kolom mechanism maksimal 50 karakter" in long_mechanism.text
+            assert_untouched()
+
+            long_source = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={
+                    "csrf_token": csrf(admin),
+                    f"status_{first_id}": "didukung",
+                    f"mechanism_{first_id}": "roller",
+                    f"source_{first_id}": "s" * 301,
+                },
+                follow_redirects=False,
+            )
+            assert long_source.status_code == 400
+            assert "Kolom source_note maksimal 300 karakter" in long_source.text
+            assert_untouched()
+
+            atomic = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={
+                    "csrf_token": csrf(admin),
+                    f"status_{first_id}": "didukung",
+                    f"mechanism_{first_id}": "roller",
+                    f"source_{first_id}": "s" * 300,
+                    f"status_{second_id}": "didukung",
+                    f"mechanism_{second_id}": "tidak-dikenal",
+                },
+                follow_redirects=False,
+            )
+            assert atomic.status_code == 400
+            assert_untouched()
+
+            saved = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={
+                    "csrf_token": csrf(admin),
+                    f"status_{first_id}": "didukung",
+                    f"mechanism_{first_id}": "roller",
+                    f"source_{first_id}": "s" * 300,
+                    f"status_{second_id}": "tidak_didukung",
+                    f"mechanism_{second_id}": "kantung_udara",
+                    f"source_{second_id}": "Brosur",
+                },
+                follow_redirects=True,
+            )
+            assert "Peta fitur tipe kursi diperbarui" in saved.text
+
+        with SessionLocal() as db:
+            first = db.get(models.ChairTypeBodyArea, first_id)
+            assert first.mechanism == "roller"
+            assert first.source_note == "s" * 300
+            second = db.get(models.ChairTypeBodyArea, second_id)
+            assert second.support_status == "tidak_didukung"
+            assert second.mechanism == "kantung_udara"
+            assert second.source_note == "Brosur"
+    finally:
+        with SessionLocal() as db:
+            for mapping_id in (first_id, second_id):
+                mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+                if mapping:
+                    db.delete(mapping)
+            chair_type = db.get(models.ChairType, chair_type_id)
+            if chair_type:
+                db.delete(chair_type)
+            brand = db.get(models.Brand, brand_id)
+            if brand:
+                db.delete(brand)
+            for log in db.scalars(
+                select(models.AuditLog).where(models.AuditLog.entity_id == chair_type_id)
+            ).all():
+                db.delete(log)
+            db.commit()
+
+
+def test_admin_review_note_length_is_bounded():
+    old = datetime(2000, 1, 1, tzinfo=UTC)
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    request_id = None
+    version_id = None
+    try:
+        with SessionLocal() as db:
+            petugas = db.scalar(
+                select(models.User).where(models.User.email == "petugas@example.com")
+            )
+            item = models.ChangeRequest(
+                submitter_id=petugas.id,
+                kind="spot_update",
+                payload_json="{}",
+                status="submitted",
+                created_at=old,
+            )
+            subject = models.AnonymousSubject(token_hash="admin-note-limit-subject")
+            rating = models.Rating(placement_id=placement_id, anonymous_subject_id=subject.id)
+            db.add_all([item, subject, rating])
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="pending",
+            )
+            db.add(version)
+            db.flush()
+            rating.pending_version_id = version.id
+            db.commit()
+            request_id, version_id = item.id, version.id
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            too_long_change = admin.post(
+                f"/admin/usulan/{request_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "approve",
+                    "review_note": "n" * 2001,
+                },
+                follow_redirects=True,
+            )
+            assert "Catatan pemeriksaan maksimal 2000 karakter" in too_long_change.text
+            with SessionLocal() as db:
+                item = db.get(models.ChangeRequest, request_id)
+                assert item.status == "submitted"
+                assert item.review_note is None
+
+            too_long_rating = admin.post(
+                f"/admin/rating/{version_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "approve",
+                    "review_note": "n" * 2001,
+                },
+                follow_redirects=True,
+            )
+            assert "Catatan pemeriksaan maksimal 2000 karakter" in too_long_rating.text
+            with SessionLocal() as db:
+                version = db.get(models.RatingVersion, version_id)
+                assert version.status == "pending"
+                assert version.review_note is None
+
+            returned = admin.post(
+                f"/admin/usulan/{request_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "return",
+                    "review_note": "n" * 2000,
+                },
+                follow_redirects=True,
+            )
+            assert "dikembalikan" in returned.text
+
+            approved = admin.post(
+                f"/admin/rating/{version_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "approve",
+                    "review_note": "n" * 2000,
+                },
+                follow_redirects=True,
+            )
+            assert "mulai dihitung" in approved.text
+
+        with SessionLocal() as db:
+            assert len(db.get(models.ChangeRequest, request_id).review_note) == 2000
+            assert len(db.get(models.RatingVersion, version_id).review_note) == 2000
+    finally:
+        _delete_admin_queue_rows(
+            [request_id] if request_id else [], [version_id] if version_id else []
+        )
 
 
 def test_internal_routes_require_staff_and_validate_proposal_inputs():
