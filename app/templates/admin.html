@@ -41,7 +41,7 @@
       </div>
       <form method="post" action="/admin/rating/{{ version.id }}/keputusan" class="decision-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label><span>Catatan pemeriksaan</span><input name="review_note" placeholder="Wajib diisi bila ditolak"></label>
+        <label><span>Catatan pemeriksaan</span><input name="review_note" maxlength="2000" placeholder="Wajib diisi bila ditolak"></label>
         <div class="actions">
           <button class="button primary small" name="action" value="approve" type="submit">Setujui</button>
           <button class="button danger small" name="action" value="reject" type="submit">Tolak</button>

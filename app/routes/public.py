@@ -322,7 +322,7 @@ def type_page(brand_slug: str, type_slug: str, request: Request, db: Session = D
         and p.spot.venue.is_published
         and p.spot.existence_status == "ada"
     ]
-    visible_placements = [p for p in placements if not p.spot.is_private_only]
+    visible_placements = [p for p in placements if services.is_publicly_visible(p.spot)]
     return render(
         request,
         "type.html",

@@ -23,7 +23,7 @@
     <label class="check-card"><input type="radio" name="change_kind" value="koreksi"> Koreksi kesalahan data. Perbarui tanggal pemeriksaan tanpa peristiwa publik.</label>
   </fieldset>
   {% endif %}
-  <label><span>Catatan pemeriksaan</span><textarea name="review_note" rows="3" placeholder="Jelaskan kekurangan bila dikembalikan atau alasan penolakan"></textarea></label>
+  <label><span>Catatan pemeriksaan</span><textarea name="review_note" rows="3" maxlength="2000" placeholder="Jelaskan kekurangan bila dikembalikan atau alasan penolakan"></textarea></label>
   <div class="actions">
     <button class="button primary" type="submit" name="action" value="approve" {% if item.submitter_id == current_user.id %}disabled{% endif %}>Setujui dan terbitkan</button>
     <button class="button secondary" type="submit" name="action" value="return" {% if item.submitter_id == current_user.id %}disabled{% endif %}>Kembalikan</button>

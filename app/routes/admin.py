@@ -29,6 +29,9 @@ from ..web import (
 
 logger = logging.getLogger("kpf")
 
+REVIEW_NOTE_MAX_LENGTH = 2000
+MECHANISM_CODES = {"roller", "kantung_udara", "roller_dan_kantung_udara", "lainnya"}
+
 
 def _claim_pending(db: Session, model, row_id: str, expected_status: str, new_status: str) -> bool:
     """Atomically move one pending moderation row so only one admin wins."""
@@ -217,6 +220,11 @@ async def decide_change(change_request_id: str, request: Request, db: Session = 
     check_csrf(request, str(form.get("csrf_token") or ""))
     action = str(form.get("action") or "")
     note = str(form.get("review_note") or "").strip()
+    if len(note) > REVIEW_NOTE_MAX_LENGTH:
+        return redirect_with_flash(
+            f"/admin/usulan/{item.id}",
+            f"Catatan pemeriksaan maksimal {REVIEW_NOTE_MAX_LENGTH} karakter.",
+        )
     change_kind = str(form.get("change_kind") or "koreksi")
     if action in {"return", "reject"} and not note:
         return redirect_with_flash(
@@ -393,6 +401,11 @@ async def decide_rating(version_id: str, request: Request, db: Session = Depends
     check_csrf(request, str(form.get("csrf_token") or ""))
     action = str(form.get("action") or "")
     review_note = str(form.get("review_note") or "").strip()
+    if len(review_note) > REVIEW_NOTE_MAX_LENGTH:
+        return redirect_with_flash(
+            "/admin",
+            f"Catatan pemeriksaan maksimal {REVIEW_NOTE_MAX_LENGTH} karakter.",
+        )
     if action == "reject" and not review_note:
         return redirect_with_flash("/admin", "Catatan pemeriksaan wajib diisi bila rating ditolak.")
     if action not in {"approve", "reject"}:
@@ -575,13 +588,26 @@ async def admin_type_save(chair_type_id: str, request: Request, db: Session = De
         raise HTTPException(404, "Tipe tidak ditemukan")
     form = await request.form()
     check_csrf(request, str(form.get("csrf_token") or ""))
+    updates = []
     for mapping in chair_type.body_areas:
         status = str(form.get(f"status_{mapping.id}") or mapping.support_status)
         if status not in {"didukung", "tidak_didukung", "belum_dikonfirmasi"}:
             raise HTTPException(400, "Status dukungan area tidak valid")
+        mechanism = str(form.get(f"mechanism_{mapping.id}") or "").strip()
+        source_note = str(form.get(f"source_{mapping.id}") or "").strip()
+        try:
+            services.validate_text_fields(
+                {"mechanism": mechanism, "source_note": source_note}, "chair_type_body_area"
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if mechanism and mechanism not in MECHANISM_CODES:
+            raise HTTPException(400, "Mekanisme area tidak valid")
+        updates.append((mapping, status, mechanism or None, source_note or None))
+    for mapping, status, mechanism, source_note in updates:
         mapping.support_status = status
-        mapping.mechanism = str(form.get(f"mechanism_{mapping.id}") or "").strip() or None
-        mapping.source_note = str(form.get(f"source_{mapping.id}") or "").strip() or None
+        mapping.mechanism = mechanism
+        mapping.source_note = source_note
         mapping.confirmed_at = datetime.now().date() if status != "belum_dikonfirmasi" else None
     services.audit(db, user.id, "chair_type", chair_type.id, "feature_map_updated", {})
     db.commit()

@@ -71,6 +71,10 @@ TEXT_FIELD_LIMITS = {
         "caption": 300,
         "license_note": 400,
     },
+    "chair_type_body_area": {
+        "mechanism": 50,
+        "source_note": 300,
+    },
 }
 
 PAYMENT_LABELS = {

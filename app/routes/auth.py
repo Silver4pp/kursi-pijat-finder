@@ -123,6 +123,10 @@ async def register(request: Request, db: Session = Depends(get_db)):
     email = str(form.get("email") or "").strip().lower()
     password = str(form.get("password") or "")
     confirm = str(form.get("confirm") or "")
+    if len(name) > NAME_MAX_LENGTH or len(email) > EMAIL_MAX_LENGTH:
+        return render(
+            request, "register.html", {"error": "Nama atau email terlalu panjang."}, db, 400
+        )
     if len(name) < 2 or "@" not in email or len(password) < MIN_PASSWORD_LENGTH:
         return render(
             request,
@@ -140,10 +144,6 @@ async def register(request: Request, db: Session = Depends(get_db)):
     if password != confirm:
         return render(
             request, "register.html", {"error": "Konfirmasi kata sandi tidak sama."}, db, 400
-        )
-    if len(name) > NAME_MAX_LENGTH or len(email) > EMAIL_MAX_LENGTH:
-        return render(
-            request, "register.html", {"error": "Nama atau email terlalu panjang."}, db, 400
         )
     if db.scalar(select(models.User).where(models.User.email == email)):
         return render(request, "register.html", {"error": "Email sudah digunakan."}, db, 400)
