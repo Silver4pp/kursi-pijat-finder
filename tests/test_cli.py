@@ -139,6 +139,17 @@ def test_create_admin_rejects_short_name_or_invalid_email(capsys):
     assert "Nama minimal 2 karakter dan email harus valid." in output.err
 
 
+def test_create_admin_rejects_oversized_name_or_email(capsys):
+    long_email = "a" * 250 + "@example.com"
+    for name, email in (("N" * 121, "valid@example.com"), ("Admin", long_email)):
+        code = cli.main(["create-admin", "--name", name, "--email", email])
+        assert code == 1
+        with SessionLocal() as db:
+            assert db.scalar(select(models.User).where(models.User.email == email.lower())) is None
+    output = capsys.readouterr()
+    assert "Nama atau email terlalu panjang." in output.err
+
+
 def test_cli_module_entrypoint_exits_with_status(monkeypatch):
     monkeypatch.setattr(
         sys,

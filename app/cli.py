@@ -18,6 +18,9 @@ from .db import Base, SessionLocal, engine, ensure_data_dirs, run_migrations
 from .security import hash_password, validate_password
 from .seed import seed_database
 
+NAME_MAX_LENGTH = 120
+EMAIL_MAX_LENGTH = 254
+
 
 def _is_interactive() -> bool:
     return sys.stdin.isatty()
@@ -67,6 +70,9 @@ def _cmd_create_admin(args: argparse.Namespace) -> int:
     email = args.email.strip().lower()
     if len(name) < 2 or "@" not in email:
         print("Nama minimal 2 karakter dan email harus valid.", file=sys.stderr)
+        return 1
+    if len(name) > NAME_MAX_LENGTH or len(email) > EMAIL_MAX_LENGTH:
+        print("Nama atau email terlalu panjang.", file=sys.stderr)
         return 1
     if not _is_interactive():
         print(
