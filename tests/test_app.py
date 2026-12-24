@@ -5245,6 +5245,18 @@ def test_internal_routes_require_staff_and_validate_proposal_inputs():
                 ({"latitude": "-1.0"}, "di luar rentang Jakarta"),
                 ({"quantity": "-1"}, "Kolom quantity harus berupa bilangan bulat"),
                 ({"price_idr": "12.5"}, "Kolom price_idr harus berupa bilangan bulat"),
+                (
+                    {"quantity": "2147483648"},
+                    "Kolom quantity harus berupa bilangan bulat",
+                ),
+                (
+                    {"price_idr": "9999999999"},
+                    "Kolom price_idr harus berupa bilangan bulat",
+                ),
+                (
+                    {"duration_minutes": "2147483648"},
+                    "Kolom duration_minutes harus berupa bilangan bulat",
+                ),
                 ({"existence_status": "hilang"}, "Status keberadaan tidak dikenali"),
             ]
             for overrides, message in cases:
@@ -5285,6 +5297,17 @@ def test_internal_routes_require_staff_and_validate_proposal_inputs():
             )
             assert negative_quantity.status_code == 400
             assert "Kolom quantity harus berupa bilangan bulat" in negative_quantity.text
+            oversized_price = petugas.post(
+                placement_url,
+                data={
+                    "csrf_token": token,
+                    "action": "replace",
+                    "effective_to": "2026-11-20",
+                    "price_idr": "2147483648",
+                },
+            )
+            assert oversized_price.status_code == 400
+            assert "Kolom price_idr harus berupa bilangan bulat" in oversized_price.text
 
             for overrides, message in (
                 ({"brand_id": "brand-tidak-ada"}, "Brand yang dipilih tidak ditemukan"),

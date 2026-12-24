@@ -30,6 +30,21 @@ INTERNAL_REQUEST_PAGE_SIZE = 10
 INTERNAL_SPOT_PAGE_SIZE = 12
 TARIFF_TYPES = {"paket_tetap", "pilihan_durasi", "per_menit", "lainnya"}
 CONFIDENCE_LEVELS = {"kuat", "sedang", "lemah"}
+MAX_INTEGER_FIELD = 2_147_483_647
+
+
+def _validate_numeric_fields(clean) -> None:
+    for numeric_field in ["quantity", "price_idr", "duration_minutes"]:
+        raw_value = clean(numeric_field)
+        if raw_value:
+            try:
+                value = int(raw_value)
+                if not 0 <= value <= MAX_INTEGER_FIELD:
+                    raise ValueError
+            except ValueError as exc:
+                raise HTTPException(
+                    400, f"Kolom {numeric_field} harus berupa bilangan bulat yang valid"
+                ) from exc
 
 
 def _form_list(form: FormData, key: str) -> list[str]:
@@ -206,16 +221,7 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
             raise HTTPException(
                 400, "Koordinat venue berada di luar rentang Jakarta yang diharapkan"
             )
-    for numeric_field in ["quantity", "price_idr", "duration_minutes"]:
-        raw_value = clean(numeric_field)
-        if raw_value:
-            try:
-                if int(raw_value) < 0:
-                    raise ValueError
-            except ValueError as exc:
-                raise HTTPException(
-                    400, f"Kolom {numeric_field} harus berupa bilangan bulat yang valid"
-                ) from exc
+    _validate_numeric_fields(clean)
 
     existence = clean("existence_status") or "ada"
     if existence not in EXISTENCE_STATUSES:
@@ -475,16 +481,7 @@ async def create_placement_change(
         raise HTTPException(400, "Tanggal berakhir tidak valid") from exc
     if placement.effective_from and effective_to < placement.effective_from:
         raise HTTPException(400, "Tanggal berakhir tidak boleh sebelum tanggal mulai penempatan")
-    for numeric_field in ["quantity", "price_idr", "duration_minutes"]:
-        raw_value = clean(numeric_field)
-        if raw_value:
-            try:
-                if int(raw_value) < 0:
-                    raise ValueError
-            except ValueError as exc:
-                raise HTTPException(
-                    400, f"Kolom {numeric_field} harus berupa bilangan bulat yang valid"
-                ) from exc
+    _validate_numeric_fields(clean)
     if action == "replace":
         try:
             services.validate_placement_selection(
