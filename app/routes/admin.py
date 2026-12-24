@@ -30,7 +30,6 @@ from ..web import (
 logger = logging.getLogger("kpf")
 
 REVIEW_NOTE_MAX_LENGTH = 2000
-MECHANISM_CODES = {"roller", "kantung_udara", "roller_dan_kantung_udara", "lainnya"}
 
 
 def _claim_pending(db: Session, model, row_id: str, expected_status: str, new_status: str) -> bool:
@@ -573,7 +572,11 @@ def admin_type_edit(chair_type_id: str, request: Request, db: Session = Depends(
     return render(
         request,
         "admin_type_edit.html",
-        {"chair_type": chair_type, "today": datetime.now().date()},
+        {
+            "chair_type": chair_type,
+            "today": datetime.now().date(),
+            "mechanism_labels": services.MECHANISM_LABELS,
+        },
         db,
     )
 
@@ -601,7 +604,7 @@ async def admin_type_save(chair_type_id: str, request: Request, db: Session = De
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        if mechanism and mechanism not in MECHANISM_CODES:
+        if mechanism and mechanism not in services.MECHANISM_LABELS:
             raise HTTPException(400, "Mekanisme area tidak valid")
         updates.append((mapping, status, mechanism or None, source_note or None))
     for mapping, status, mechanism, source_note in updates:

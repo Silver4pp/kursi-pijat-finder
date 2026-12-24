@@ -8,7 +8,7 @@
   <fieldset><legend>{{ mapping.body_area.label }}</legend>
     <div class="form-grid">
       <label><span>Status</span><select name="status_{{ mapping.id }}"><option value="didukung" {% if mapping.support_status == 'didukung' %}selected{% endif %}>Didukung</option><option value="tidak_didukung" {% if mapping.support_status == 'tidak_didukung' %}selected{% endif %}>Tidak didukung</option><option value="belum_dikonfirmasi" {% if mapping.support_status == 'belum_dikonfirmasi' %}selected{% endif %}>Belum dikonfirmasi</option></select></label>
-      <label><span>Mekanisme</span><select name="mechanism_{{ mapping.id }}"><option value="">Tidak ada atau belum tahu</option>{% for code,label in [('roller','Roller'),('kantung_udara','Kantung udara'),('roller_dan_kantung_udara','Roller dan kantung udara'),('lainnya','Lainnya')] %}<option value="{{ code }}" {% if mapping.mechanism == code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label><span>Mekanisme</span><select name="mechanism_{{ mapping.id }}"><option value="">Tidak ada atau belum tahu</option>{% for code,label in mechanism_labels.items() %}<option value="{{ code }}" {% if mapping.mechanism == code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       <label class="wide"><span>Dasar atau sumber</span><input name="source_{{ mapping.id }}" value="{{ mapping.source_note or '' }}" maxlength="300"></label>
     </div>
   </fieldset>

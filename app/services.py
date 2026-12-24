@@ -77,6 +77,13 @@ TEXT_FIELD_LIMITS = {
     },
 }
 
+MECHANISM_LABELS = {
+    "roller": "Roller",
+    "kantung_udara": "Kantung udara",
+    "roller_dan_kantung_udara": "Roller dan kantung udara",
+    "lainnya": "Lainnya",
+}
+
 PAYMENT_LABELS = {
     "uang_tunai": "Uang tunai",
     "koin": "Koin",
