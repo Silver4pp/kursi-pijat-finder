@@ -201,6 +201,33 @@ def test_apply_create_location_creates_named_brand_type_operator_and_photo():
         db.rollback()
 
 
+def test_apply_create_location_rejects_missing_existing_venue():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        payload = {
+            "venue": {"existing_venue_id": "venue-tidak-ada"},
+            "spot": {
+                "name": "Titik Venue Lama Hilang",
+                "floor": "1",
+                "zone_landmark": "Dekat pintu",
+            },
+            "placement": {},
+            "verification": {"checked_date": "2026-11-01"},
+        }
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json=json.dumps(payload),
+            status="submitted",
+        )
+        db.add(change)
+        db.flush()
+
+        with pytest.raises(ValueError, match="Venue lama yang dipilih tidak ditemukan"):
+            services.apply_create_location(db, change, admin)
+        db.rollback()
+
+
 def test_apply_create_location_attaches_spot_to_existing_venue():
     with SessionLocal() as db:
         admin = _admin(db)

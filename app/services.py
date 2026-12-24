@@ -461,6 +461,8 @@ def apply_create_location(db: Session, change_request: models.ChangeRequest, adm
     venue = None
     if venue_data.get("existing_venue_id"):
         venue = db.get(models.Venue, venue_data["existing_venue_id"])
+        if venue is None:
+            raise ValueError("Venue lama yang dipilih tidak ditemukan")
     if venue is None:
         venue = models.Venue(
             name=venue_data["name"],
