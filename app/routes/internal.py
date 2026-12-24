@@ -30,7 +30,6 @@ INTERNAL_REQUEST_PAGE_SIZE = 10
 INTERNAL_SPOT_PAGE_SIZE = 12
 TARIFF_TYPES = {"paket_tetap", "pilihan_durasi", "per_menit", "lainnya"}
 CONFIDENCE_LEVELS = {"kuat", "sedang", "lemah"}
-MAX_INTEGER_FIELD = 2_147_483_647
 
 
 def _validate_numeric_fields(clean) -> None:
@@ -38,13 +37,9 @@ def _validate_numeric_fields(clean) -> None:
         raw_value = clean(numeric_field)
         if raw_value:
             try:
-                value = int(raw_value)
-                if not 0 <= value <= MAX_INTEGER_FIELD:
-                    raise ValueError
+                services.parse_bounded_int(raw_value, numeric_field)
             except ValueError as exc:
-                raise HTTPException(
-                    400, f"Kolom {numeric_field} harus berupa bilangan bulat yang valid"
-                ) from exc
+                raise HTTPException(400, str(exc)) from exc
 
 
 def _form_list(form: FormData, key: str) -> list[str]:

@@ -371,6 +371,22 @@ def test_create_placement_rejects_unknown_and_mismatched_brand_links():
         db.rollback()
 
 
+def test_create_placement_rejects_invalid_bounded_numeric_fields():
+    with SessionLocal() as db:
+        spot = _published_spot(db)
+        cases = (
+            ("quantity", "2147483648"),
+            ("price_idr", "-1"),
+            ("duration_minutes", "bukan-angka"),
+        )
+        for field_name, raw_value in cases:
+            with pytest.raises(
+                ValueError, match=f"Kolom {field_name} harus berupa bilangan bulat yang valid"
+            ):
+                services._create_placement(db, spot.id, {field_name: raw_value}, date(2026, 11, 1))
+        db.rollback()
+
+
 def test_apply_placement_change_rejects_invalid_payloads():
     with SessionLocal() as db:
         admin = _admin(db)

@@ -19,6 +19,7 @@ logger = logging.getLogger("kpf")
 # A rating summary (per area, local or global) is shown only once at least this
 # many approved ratings back it.
 RATING_VISIBILITY_MIN = 5
+MAX_INTEGER_FIELD = 2_147_483_647
 
 PAYMENT_LABELS = {
     "uang_tunai": "Uang tunai",
@@ -340,6 +341,17 @@ def _coordinate(value, field: str) -> float:
         raise ValueError(f"Koordinat {field} tidak valid") from exc
 
 
+def parse_bounded_int(value, field_name: str) -> int:
+    """Parse a non-negative integer that fits a 32-bit signed database column."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Kolom {field_name} harus berupa bilangan bulat yang valid") from exc
+    if not 0 <= parsed <= MAX_INTEGER_FIELD:
+        raise ValueError(f"Kolom {field_name} harus berupa bilangan bulat yang valid")
+    return parsed
+
+
 def _resolve_access_groups(db: Session, codes) -> list[models.AccessGroup]:
     """Map access codes to groups and reject codes that no longer exist."""
     wanted = []
@@ -435,13 +447,21 @@ def _create_placement(
         brand_id=brand.id if brand else None,
         chair_type_id=chair_type.id if chair_type else None,
         operator_id=operator.id if operator else None,
-        quantity=int(placement_data["quantity"]) if placement_data.get("quantity") else None,
+        quantity=(
+            parse_bounded_int(placement_data["quantity"], "quantity")
+            if placement_data.get("quantity")
+            else None
+        ),
         quantity_basis=placement_data.get("quantity_basis") or None,
         cost_type=placement_data.get("cost_type") or "belum_diketahui",
         tariff_type=placement_data.get("tariff_type") or None,
-        price_idr=int(placement_data["price_idr"]) if placement_data.get("price_idr") else None,
+        price_idr=(
+            parse_bounded_int(placement_data["price_idr"], "price_idr")
+            if placement_data.get("price_idr")
+            else None
+        ),
         duration_minutes=(
-            int(placement_data["duration_minutes"])
+            parse_bounded_int(placement_data["duration_minutes"], "duration_minutes")
             if placement_data.get("duration_minutes")
             else None
         ),
