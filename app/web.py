@@ -206,6 +206,15 @@ def redirect_with_flash(url: str, message: str, status_code: int = 303):
     return response
 
 
+TRUE_FORM_VALUES = {"1", "true", "on", "yes"}
+
+
+def form_checkbox(form, key: str) -> bool:
+    """Read a checkbox-style field; only explicit truthy tokens count as True."""
+    value = form.get(key)
+    return isinstance(value, str) and value.strip().lower() in TRUE_FORM_VALUES
+
+
 def check_csrf(request: Request, supplied: str | None):
     expected = request.cookies.get(CSRF_COOKIE)
     if (

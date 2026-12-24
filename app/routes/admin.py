@@ -19,6 +19,7 @@ from ..web import (
     CITIES,
     check_csrf,
     discard_staged_photo,
+    form_checkbox,
     page_window,
     pager_prefix,
     redirect_with_flash,
@@ -351,7 +352,7 @@ async def admin_venue_save(venue_id: str, request: Request, db: Session = Depend
     venue.latitude = latitude
     venue.longitude = longitude
     venue.opening_hours = clean("opening_hours") or None
-    venue.is_published = bool(form.get("is_published"))
+    venue.is_published = form_checkbox(form, "is_published")
     services.audit(
         db,
         user.id,

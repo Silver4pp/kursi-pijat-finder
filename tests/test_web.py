@@ -107,6 +107,26 @@ def test_upload_path_rejects_resolved_path_outside_upload_dir(monkeypatch):
     assert excinfo.value.status_code == 404
 
 
+def test_form_checkbox_accepts_only_explicit_truthy_values():
+    class Form:
+        def __init__(self, values):
+            self.values = values
+
+        def get(self, key):
+            return self.values.get(key)
+
+    assert web.form_checkbox(Form({"flag": "1"}), "flag") is True
+    assert web.form_checkbox(Form({"flag": "true"}), "flag") is True
+    assert web.form_checkbox(Form({"flag": " on "}), "flag") is True
+    assert web.form_checkbox(Form({"flag": "yes"}), "flag") is True
+    assert web.form_checkbox(Form({"flag": "0"}), "flag") is False
+    assert web.form_checkbox(Form({"flag": "false"}), "flag") is False
+    assert web.form_checkbox(Form({"flag": "off"}), "flag") is False
+    assert web.form_checkbox(Form({"flag": ""}), "flag") is False
+    assert web.form_checkbox(Form({}), "flag") is False
+    assert web.form_checkbox(Form({"flag": object()}), "flag") is False
+
+
 def test_placement_is_active_reflects_effective_dates():
     today = date.today()
     assert models.Placement(effective_to=None).is_active is True

@@ -15,6 +15,7 @@ from ..web import (
     EXISTENCE_STATUSES,
     REQUEST_STATUS_LABELS,
     check_csrf,
+    form_checkbox,
     page_window,
     pager_prefix,
     redirect_with_flash,
@@ -279,7 +280,7 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
             "tariff_type": tariff_type,
             "price_idr": clean("price_idr"),
             "duration_minutes": clean("duration_minutes"),
-            "price_is_starting_from": bool(form.get("price_is_starting_from")),
+            "price_is_starting_from": form_checkbox(form, "price_is_starting_from"),
             "payment_methods": payment_methods,
         },
         "verification": {
@@ -527,7 +528,7 @@ async def create_placement_change(
             "tariff_type": tariff_type,
             "price_idr": clean("price_idr"),
             "duration_minutes": clean("duration_minutes"),
-            "price_is_starting_from": bool(form.get("price_is_starting_from")),
+            "price_is_starting_from": form_checkbox(form, "price_is_starting_from"),
             "payment_methods": payment_methods,
         }
     change_request = models.ChangeRequest(

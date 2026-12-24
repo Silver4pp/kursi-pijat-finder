@@ -2693,6 +2693,140 @@ def test_admin_can_edit_venue_and_others_cannot():
         assert "harus berupa angka" in invalid.text
 
 
+def test_admin_venue_edit_treats_untruthy_checkbox_values_as_unpublished():
+    with SessionLocal() as db:
+        venue = models.Venue(
+            name="Venue Checkbox Uji",
+            slug="venue-checkbox-uji",
+            category="mall",
+            address="Jl. Uji Checkbox 1",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+            is_published=True,
+        )
+        db.add(venue)
+        db.flush()
+        venue_id = venue.id
+        venue_fields = {
+            "name": venue.name,
+            "category": venue.category,
+            "admin_city": venue.admin_city,
+            "address": venue.address,
+            "latitude": str(venue.latitude),
+            "longitude": str(venue.longitude),
+        }
+        db.commit()
+    try:
+        with TestClient(app) as client:
+            login(client, "admin@example.com", "Admin123!")
+            saved = client.post(
+                f"/admin/venue/{venue_id}/edit",
+                data={"csrf_token": csrf(client), **venue_fields, "is_published": "0"},
+                follow_redirects=True,
+            )
+            assert "Data gedung diperbarui" in saved.text
+
+        with SessionLocal() as db:
+            assert db.get(models.Venue, venue_id).is_published is False
+    finally:
+        with SessionLocal() as db:
+            venue = db.get(models.Venue, venue_id)
+            if venue:
+                db.delete(venue)
+                db.commit()
+
+
+def test_internal_proposals_treat_untruthy_price_checkbox_as_false():
+    with SessionLocal() as db:
+        chair_type = db.scalar(
+            select(models.ChairType).where(models.ChairType.name == "Tipe Punggung Satu")
+        )
+        brand_id = chair_type.brand_id
+        chair_type_id = chair_type.id
+    info = _create_spot_with_placement("checkbox-proposal")
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            new_proposal = petugas.post(
+                "/internal/usulan-baru",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "venue_name": "Terminal Checkbox Uji",
+                    "venue_category": "lainnya",
+                    "address": "Jl. Checkbox 1",
+                    "admin_city": "Jakarta Timur",
+                    "latitude": "-6.21",
+                    "longitude": "106.90",
+                    "spot_name": "Ruang tunggu checkbox",
+                    "floor": "1",
+                    "zone_landmark": "Dekat loket",
+                    "brand_id": brand_id,
+                    "chair_type_id": chair_type_id,
+                    "operator_name": "Relaks Demo",
+                    "cost_type": "berbayar_per_sesi",
+                    "tariff_type": "paket_tetap",
+                    "price_idr": "12000",
+                    "price_is_starting_from": "0",
+                    "payment_methods": ["qris"],
+                    "checked_date": "2026-11-03",
+                    "check_method": "kunjungan",
+                    "confidence": "kuat",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in new_proposal.text
+            replace_proposal = petugas.post(
+                f"/internal/penempatan/{info['placement_id']}/usulkan",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "action": "replace",
+                    "effective_to": "2026-11-10",
+                    "brand_id": brand_id,
+                    "chair_type_id": chair_type_id,
+                    "operator_name": "Relaks Demo",
+                    "cost_type": "berbayar_per_sesi",
+                    "tariff_type": "paket_tetap",
+                    "price_idr": "15000",
+                    "price_is_starting_from": "0",
+                    "payment_methods": ["qris"],
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in replace_proposal.text
+
+        with SessionLocal() as db:
+            created = list(
+                db.scalars(
+                    select(models.ChangeRequest).where(
+                        models.ChangeRequest.kind == "create_location"
+                    )
+                ).all()
+            )
+            created = [
+                item
+                for item in created
+                if json.loads(item.payload_json).get("venue", {}).get("name")
+                == "Terminal Checkbox Uji"
+            ]
+            assert len(created) == 1
+            created_payload = json.loads(created[0].payload_json)
+            assert created_payload["placement"]["price_is_starting_from"] is False
+            replaced = db.scalar(
+                select(models.ChangeRequest).where(
+                    models.ChangeRequest.kind == "placement_replace",
+                    models.ChangeRequest.target_spot_id == info["spot_id"],
+                )
+            )
+            replaced_payload = json.loads(replaced.payload_json)
+            assert replaced_payload["replacement"]["price_is_starting_from"] is False
+            db.delete(created[0])
+            db.delete(replaced)
+            db.commit()
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
 def test_admin_csv_export():
     with TestClient(app) as client:
         resp = client.get("/admin/export/spots.csv", follow_redirects=False)
