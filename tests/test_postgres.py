@@ -150,3 +150,125 @@ def test_write_read_roundtrip(pg_engine, first_boot):
 
         db.delete(found)
         db.commit()
+
+
+def test_admin_type_save_rejects_overflowing_text_on_postgres(pg_engine, first_boot):
+    """Admin feature-map validation must prevent PostgreSQL varchar overflow.
+
+    SQLite stores oversized strings silently; PostgreSQL raises DataError once
+    a value exceeds the declared varchar length. This exercises the real route
+    against the server so the boundary is proven on the engine CI deploys.
+    """
+    from fastapi.testclient import TestClient
+
+    from app.db import get_db
+    from app.main import app
+
+    brand_slug = "merk-uji-batas-pg"
+    type_slug = "tipe-uji-batas-pg"
+    session = _session_factory(pg_engine)
+
+    with session() as db:
+        stale_type = db.scalar(select(models.ChairType).where(models.ChairType.slug == type_slug))
+        if stale_type is not None:
+            for mapping in list(stale_type.body_areas):
+                db.delete(mapping)
+            db.flush()
+            stale_brand = stale_type.brand
+            db.delete(stale_type)
+            db.flush()
+            if stale_brand is not None:
+                db.delete(stale_brand)
+            db.commit()
+
+    with session() as db:
+        brand = models.Brand(name="Merk Uji Batas PG", slug=brand_slug)
+        chair_type = models.ChairType(brand=brand, name="Tipe Uji Batas PG", slug=type_slug)
+        db.add_all([brand, chair_type])
+        db.flush()
+        areas = {
+            area.code: area
+            for area in db.scalars(
+                select(models.BodyArea).where(models.BodyArea.code.in_(["punggung", "leher_bahu"]))
+            ).all()
+        }
+        mapping = models.ChairTypeBodyArea(
+            chair_type_id=chair_type.id,
+            body_area_id=areas["punggung"].id,
+            support_status="belum_dikonfirmasi",
+        )
+        db.add(mapping)
+        db.commit()
+        brand_id, chair_type_id, mapping_id = brand.id, chair_type.id, mapping.id
+
+    def _pg_db():
+        db = session()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _pg_db
+    try:
+        with TestClient(app) as admin:
+            admin.get("/masuk")
+            login_response = admin.post(
+                "/masuk",
+                data={
+                    "csrf_token": admin.cookies.get("kpf_csrf") or "",
+                    "email": "admin@example.com",
+                    "password": "Admin123!",
+                },
+                follow_redirects=False,
+            )
+            assert login_response.status_code == 303
+            token = admin.cookies.get("kpf_csrf") or ""
+
+            overflow = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={
+                    "csrf_token": token,
+                    f"status_{mapping_id}": "didukung",
+                    f"mechanism_{mapping_id}": "roller",
+                    f"source_{mapping_id}": "s" * 301,
+                },
+                follow_redirects=False,
+            )
+            assert overflow.status_code == 400
+            assert "Kolom source_note maksimal 300 karakter" in overflow.text
+            with session() as db:
+                mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+                db.refresh(mapping)
+                assert mapping.support_status == "belum_dikonfirmasi"
+                assert mapping.source_note is None
+
+            boundary = admin.post(
+                f"/admin/master-tipe/{chair_type_id}",
+                data={
+                    "csrf_token": token,
+                    f"status_{mapping_id}": "didukung",
+                    f"mechanism_{mapping_id}": "roller",
+                    f"source_{mapping_id}": "s" * 300,
+                },
+                follow_redirects=False,
+            )
+            assert boundary.status_code == 303
+            with session() as db:
+                mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+                db.refresh(mapping)
+                assert mapping.support_status == "didukung"
+                assert mapping.mechanism == "roller"
+                assert mapping.source_note == "s" * 300
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        with session() as db:
+            mapping = db.get(models.ChairTypeBodyArea, mapping_id)
+            if mapping is not None:
+                db.delete(mapping)
+            chair_type = db.get(models.ChairType, chair_type_id)
+            if chair_type is not None:
+                db.delete(chair_type)
+            brand = db.get(models.Brand, brand_id)
+            if brand is not None:
+                db.delete(brand)
+            db.commit()
