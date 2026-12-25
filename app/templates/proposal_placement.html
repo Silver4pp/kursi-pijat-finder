@@ -16,16 +16,16 @@
       <label class="check-card"><input type="radio" name="action" value="close" checked> Tutup penempatan tanpa pengganti.</label>
       <label class="check-card"><input type="radio" name="action" value="replace"> Ganti dengan penempatan kursi baru pada tanggal berakhir.</label>
     </fieldset>
-    <label><span>Catatan</span><textarea name="notes" rows="3" placeholder="Jelaskan alasan penutupan atau penggantian"></textarea></label>
+    <label><span>Catatan</span><textarea name="notes" rows="3" maxlength="2000" placeholder="Jelaskan alasan penutupan atau penggantian"></textarea></label>
   </fieldset>
 
   <fieldset><legend>Penempatan pengganti (bila memilih ganti)</legend>
     <div class="form-grid">
       <label><span>Merk terdaftar</span><select name="brand_id"><option value="">Belum pasti atau isi nama baru</option>{% for brand in brands %}<option value="{{ brand.id }}">{{ brand.name }}</option>{% endfor %}</select></label>
-      <label><span>Nama merk baru atau yang terlihat</span><input name="brand_name"></label>
+      <label><span>Nama merk baru atau yang terlihat</span><input name="brand_name" maxlength="120"></label>
       <label><span>Tipe terdaftar</span><select name="chair_type_id"><option value="">Belum pasti atau isi nama baru</option>{% for item in chair_types %}<option value="{{ item.id }}">{{ item.brand.name }} · {{ item.name }}</option>{% endfor %}</select></label>
-      <label><span>Nama tipe baru atau yang terlihat</span><input name="chair_type_name"></label>
-      <label><span>Operator</span><input name="operator_name"></label>
+      <label><span>Nama tipe baru atau yang terlihat</span><input name="chair_type_name" maxlength="150"></label>
+      <label><span>Operator</span><input name="operator_name" maxlength="150"></label>
       <label><span>Jumlah terkonfirmasi</span><input type="number" min="1" name="quantity" placeholder="Kosongkan bila belum terhitung"></label>
       <label><span>Dasar jumlah</span><select name="quantity_basis"><option value="">Belum terhitung</option><option value="foto">Foto</option><option value="kunjungan">Kunjungan</option><option value="konfirmasi_venue">Konfirmasi pengelola gedung</option><option value="konfirmasi_operator">Konfirmasi operator</option></select></label>
       <label><span>Jenis biaya</span><select name="cost_type">{% for code,label in cost_labels.items() %}<option value="{{ code }}">{{ label }}</option>{% endfor %}</select></label>

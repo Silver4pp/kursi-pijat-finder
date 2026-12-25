@@ -3,7 +3,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -263,7 +263,22 @@ async def correct_rating(rating_id: str, request: Request, db: Session = Depends
     pending = rating.pending_version
     if pending and not rating.active_version:
         try:
-            pending.usage_date = usage_date
+            result = db.execute(
+                update(models.RatingVersion)
+                .where(
+                    models.RatingVersion.id == pending.id,
+                    models.RatingVersion.status == "pending",
+                )
+                .values(usage_date=usage_date)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                db.rollback()
+                return redirect_with_flash(
+                    f"/nilai/{placement.id}",
+                    "Status rating sudah berubah sebelum koreksi disimpan. "
+                    "Silakan kirim ulang koreksi Anda.",
+                )
             for old in list(pending.scores):
                 db.delete(old)
             db.flush()

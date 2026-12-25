@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .. import models, services
@@ -283,7 +284,7 @@ async def decide_change(change_request_id: str, request: Request, db: Session = 
             raise ValueError("Jenis usulan belum didukung")
         item.status = "approved"
         db.commit()
-    except Exception:
+    except (ValueError, DataError, IntegrityError):
         db.rollback()
         logger.exception("Gagal menerapkan usulan %s (kind=%s)", item.id, item.kind)
         return redirect_with_flash(
@@ -432,7 +433,7 @@ async def decide_rating(version_id: str, request: Request, db: Session = Depends
             db, user.id, "rating", rating.id, f"rating_{version.status}", {"version_id": version.id}
         )
         db.commit()
-    except Exception:
+    except (ValueError, DataError, IntegrityError):
         db.rollback()
         logger.exception("Gagal memproses rating %s", version_id)
         return redirect_with_flash(

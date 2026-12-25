@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import and_, delete, func, literal, or_, select
+from sqlalchemy import and_, delete, func, literal, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from . import models
@@ -38,6 +38,7 @@ TEXT_FIELD_LIMITS = {
         "floor": 50,
         "zone_landmark": 300,
         "recommended_entrance": 150,
+        "walking_directions": 1000,
         "access_notes": 300,
         "existence_status": 20,
     },
@@ -45,6 +46,7 @@ TEXT_FIELD_LIMITS = {
         "floor": 50,
         "zone_landmark": 300,
         "recommended_entrance": 150,
+        "walking_directions": 1000,
         "access_notes": 300,
         "existence_status": 20,
     },
@@ -64,6 +66,11 @@ TEXT_FIELD_LIMITS = {
         "fields_supported": 400,
         "check_method": 50,
         "confidence": 20,
+        "notes": 2000,
+        "research_notes": 2000,
+    },
+    "placement_change": {
+        "notes": 2000,
     },
     "photo": {
         "original_name": 300,
@@ -441,6 +448,7 @@ def validate_spot_update_payload(payload: dict) -> None:
 
 
 def validate_placement_change_payload(payload: dict) -> None:
+    validate_text_fields(payload, "placement_change")
     if payload.get("action") == "replace":
         validate_text_fields(payload.get("replacement") or {}, "placement")
 
@@ -674,10 +682,25 @@ def apply_spot_update(
     spot = change_request.target_spot
     if spot is None:
         raise ValueError("Target titik tidak ditemukan")
-    if change_request.base_version and spot.version != change_request.base_version:
-        raise ValueError(
-            "Data titik sudah berubah sejak usulan dibuat. Minta petugas mengajukan ulang."
+    expected_version = change_request.base_version
+    if expected_version:
+        if spot.version != expected_version:
+            raise ValueError(
+                "Data titik sudah berubah sejak usulan dibuat. Minta petugas mengajukan ulang."
+            )
+        result = db.execute(
+            update(models.Spot)
+            .where(
+                models.Spot.id == spot.id,
+                models.Spot.version == expected_version,
+            )
+            .values(version=expected_version + 1)
+            .execution_options(synchronize_session=False)
         )
+        if result.rowcount != 1:
+            raise ValueError(
+                "Data titik sudah berubah sejak usulan dibuat. Minta petugas mengajukan ulang."
+            )
     changes = payload.get("changes") or {}
     old = {
         "floor": spot.floor,
@@ -706,7 +729,10 @@ def apply_spot_update(
         spot.last_verified_at = parse_date(payload["checked_date"])
     if payload.get("check_method"):
         spot.verification_method = payload["check_method"]
-    spot.version += 1
+    if expected_version:
+        spot.version = expected_version + 1
+    else:
+        spot.version += 1
 
     db.add(
         models.VerificationLog(
@@ -785,6 +811,17 @@ def apply_placement_change(db: Session, change_request: models.ChangeRequest, ad
     if placement.effective_from and effective_to < placement.effective_from:
         raise ValueError("Tanggal berakhir tidak boleh sebelum tanggal mulai penempatan")
 
+    result = db.execute(
+        update(models.Placement)
+        .where(
+            models.Placement.id == placement.id,
+            models.Placement.effective_to.is_(None),
+        )
+        .values(effective_to=effective_to)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        raise ValueError("Penempatan sudah berakhir")
     placement.effective_to = effective_to
     spot = placement.spot
     new_placement = None

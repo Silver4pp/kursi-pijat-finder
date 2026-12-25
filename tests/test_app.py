@@ -3062,6 +3062,30 @@ def test_resolve_access_groups_rejects_empty_selection():
         services._resolve_access_groups(db, [])
 
 
+def test_migration_lock_uses_postgres_advisory_lock_only():
+    calls = []
+
+    class PostgresConnection:
+        class dialect:
+            name = "postgresql"
+
+        def execute(self, statement, params=None):
+            calls.append((str(statement), params))
+
+    class SqliteConnection:
+        class dialect:
+            name = "sqlite"
+
+        def execute(self, statement, params=None):
+            raise AssertionError("SQLite migrations are serialized by the database write lock")
+
+    app_db._acquire_migration_lock(PostgresConnection())
+    assert len(calls) == 1
+    assert "pg_advisory_xact_lock" in calls[0][0]
+    assert calls[0][1] == {"key": app_db.MIGRATION_LOCK_KEY}
+    assert app_db._acquire_migration_lock(SqliteConnection()) is None
+
+
 def test_schema_migrations_add_query_indexes_idempotently(tmp_path):
     from unittest.mock import patch
 
@@ -3088,6 +3112,109 @@ def test_schema_migrations_add_query_indexes_idempotently(tmp_path):
         assert {"0001_status_indexes", "0002_query_indexes"} <= applied
     finally:
         migrate_engine.dispose()
+
+
+def test_photo_storage_name_migration_handles_postgres_constraint_detection():
+    statements = []
+
+    class Result:
+        def __init__(self, row):
+            self.row = row
+
+        def first(self):
+            return self.row
+
+    class PostgresConnection:
+        class dialect:
+            name = "postgresql"
+
+        def __init__(self, existing):
+            self.existing = existing
+
+        def execute(self, statement, params=None):
+            statements.append(str(statement))
+            if "pg_constraint" in str(statement):
+                return Result(("x",) if self.existing else None)
+            return Result(None)
+
+    app_db._ensure_photo_storage_name_constraint(PostgresConnection(False))
+    assert any(
+        "ALTER TABLE photos ADD CONSTRAINT ck_photos_storage_name" in statement
+        for statement in statements
+    )
+
+    statements.clear()
+    app_db._ensure_photo_storage_name_constraint(PostgresConnection(True))
+    assert not any("ALTER TABLE" in statement for statement in statements)
+
+
+def test_schema_migrations_enforce_photo_storage_name_on_legacy_sqlite_db(tmp_path):
+    from sqlalchemy.exc import IntegrityError
+
+    legacy_engine = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    app_db.Base.metadata.create_all(legacy_engine)
+    try:
+        with legacy_engine.begin() as conn:
+            conn.execute(text("DROP TABLE photos"))
+            conn.execute(
+                text(
+                    "CREATE TABLE photos ("
+                    "id VARCHAR NOT NULL PRIMARY KEY, "
+                    "spot_id VARCHAR NOT NULL REFERENCES spots (id), "
+                    "storage_name VARCHAR(300) NOT NULL, "
+                    "original_name VARCHAR(300), "
+                    "intended_use VARCHAR(40) NOT NULL, "
+                    "caption VARCHAR(300), "
+                    "license_note VARCHAR(400), "
+                    "status VARCHAR(30) NOT NULL, "
+                    "uploaded_by_id VARCHAR REFERENCES users (id), "
+                    "created_at DATETIME NOT NULL)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO photos "
+                    "(id, spot_id, storage_name, intended_use, status, created_at) "
+                    "VALUES ('legacy-bad', 'spot-1', 'evil.png', 'publik', 'approved', '2026-01-01')"
+                )
+            )
+            conn.execute(text("DELETE FROM photos WHERE id = 'legacy-bad'"))
+
+        from unittest.mock import patch
+
+        with patch.object(app_db, "engine", legacy_engine):
+            app_db.run_migrations()
+            app_db.run_migrations()
+
+        with pytest.raises(IntegrityError), legacy_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO photos "
+                    "(id, spot_id, storage_name, intended_use, status, created_at) "
+                    "VALUES ('legacy-invalid', 'spot-1', 'evil.png', 'publik', "
+                    "'approved', '2026-01-01')"
+                )
+            )
+
+        with legacy_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO photos "
+                    "(id, spot_id, storage_name, intended_use, status, created_at) "
+                    "VALUES ('legacy-valid', 'spot-1', 'staged-abc.jpg', 'publik', "
+                    "'approved', '2026-01-01')"
+                )
+            )
+        with pytest.raises(IntegrityError), legacy_engine.begin() as conn:
+            conn.execute(
+                text("UPDATE photos SET storage_name = 'evil.png' WHERE id = 'legacy-valid'")
+            )
+
+        with legacy_engine.connect() as conn:
+            applied = set(conn.execute(text("SELECT name FROM schema_migrations")).scalars())
+        assert "0003_photos_storage_name_check" in applied
+    finally:
+        legacy_engine.dispose()
 
 
 def test_purge_expired_auth_records_removes_expired_rows_in_bulk():
@@ -5034,6 +5161,55 @@ def test_admin_rating_decision_rolls_back_when_processing_raises(monkeypatch):
         monkeypatch.setattr(services, "audit", failing_audit)
         with TestClient(app) as admin:
             login(admin, "admin@example.com", "Admin123!")
+            with pytest.raises(RuntimeError, match="audit failure"):
+                admin.post(
+                    f"/admin/rating/{version_id}/keputusan",
+                    data={
+                        "csrf_token": csrf(admin),
+                        "action": "approve",
+                        "review_note": "Lolos.",
+                    },
+                    follow_redirects=True,
+                )
+
+        with SessionLocal() as db:
+            version = db.get(models.RatingVersion, version_id)
+            assert version.status == "pending"
+            assert version.reviewed_by_id is None
+            rating = db.get(models.Rating, version.rating_id)
+            assert rating.pending_version_id == version_id
+            assert rating.active_version_id is None
+    finally:
+        _delete_admin_queue_rows([], [version_id] if version_id else [])
+
+
+def test_admin_rating_decision_reports_validation_failure_and_rolls_back(monkeypatch):
+    placement_id = placement_id_by_spot("area-tunggu-utara")
+    version_id = None
+    try:
+        with SessionLocal() as db:
+            subject = models.AnonymousSubject(token_hash="admin-rating-invalid-subject")
+            rating = models.Rating(placement_id=placement_id, anonymous_subject_id=subject.id)
+            db.add_all([subject, rating])
+            db.flush()
+            version = models.RatingVersion(
+                rating_id=rating.id,
+                version_no=1,
+                usage_date=date(2026, 11, 1),
+                status="pending",
+            )
+            db.add(version)
+            db.flush()
+            rating.pending_version_id = version.id
+            version_id = version.id
+            db.commit()
+
+        def failing_audit(*args, **kwargs):
+            raise ValueError("invalid rating payload")
+
+        monkeypatch.setattr(services, "audit", failing_audit)
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
             response = admin.post(
                 f"/admin/rating/{version_id}/keputusan",
                 data={
@@ -5054,6 +5230,56 @@ def test_admin_rating_decision_rolls_back_when_processing_raises(monkeypatch):
             assert rating.active_version_id is None
     finally:
         _delete_admin_queue_rows([], [version_id] if version_id else [])
+
+
+def test_admin_change_decision_rolls_back_and_propagates_unexpected_errors(monkeypatch):
+    info = _create_spot_with_placement("rollback-usulan")
+    try:
+        with SessionLocal() as db:
+            petugas = db.scalar(
+                select(models.User).where(models.User.email == "petugas@example.com")
+            )
+            change = models.ChangeRequest(
+                submitter_id=petugas.id,
+                kind="placement_close",
+                target_spot_id=info["spot_id"],
+                payload_json=json.dumps(
+                    {
+                        "placement_id": info["placement_id"],
+                        "action": "close",
+                        "effective_to": "2026-11-20",
+                    }
+                ),
+                status="submitted",
+            )
+            db.add(change)
+            db.commit()
+            change_id = change.id
+
+        def failing_apply(*args, **kwargs):
+            raise RuntimeError("apply failure")
+
+        monkeypatch.setattr(services, "apply_placement_change", failing_apply)
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            with pytest.raises(RuntimeError, match="apply failure"):
+                admin.post(
+                    f"/admin/usulan/{change_id}/keputusan",
+                    data={
+                        "csrf_token": csrf(admin),
+                        "action": "approve",
+                        "review_note": "Coba setujui.",
+                    },
+                    follow_redirects=True,
+                )
+
+        with SessionLocal() as db:
+            item = db.get(models.ChangeRequest, change_id)
+            assert item.status == "submitted"
+            assert item.reviewer_id is None
+            assert db.get(models.Placement, info["placement_id"]).effective_to is None
+    finally:
+        _delete_test_spot(info["spot_id"])
 
 
 def test_admin_venue_edit_validates_fields_and_handles_missing_venue():
@@ -5637,33 +5863,99 @@ def test_proposal_routes_reject_oversized_text_fields():
                 ({"floor": "x" * 51}, "Kolom floor maksimal 50 karakter"),
                 ({"source_title": "x" * 301}, "Kolom source_title maksimal 300 karakter"),
                 ({"photo_caption": "x" * 301}, "Kolom caption maksimal 300 karakter"),
+                (
+                    {"walking_directions": "x" * 1001},
+                    "Kolom walking_directions maksimal 1000 karakter",
+                ),
+                (
+                    {"research_notes": "x" * 2001},
+                    "Kolom research_notes maksimal 2000 karakter",
+                ),
             ):
                 response = petugas.post("/internal/usulan-baru", data={**base, **overrides})
                 assert response.status_code == 400, overrides
                 assert message in response.text, overrides
 
-            spot_response = petugas.post(
-                f"/internal/titik/{spot_id}/usulkan",
-                data={
-                    "csrf_token": token,
-                    "existence_status": "ada",
-                    "zone_landmark": "x" * 301,
-                },
-            )
-            assert spot_response.status_code == 400
-            assert "Kolom zone_landmark maksimal 300 karakter" in spot_response.text
+            for overrides, message in (
+                ({"zone_landmark": "x" * 301}, "Kolom zone_landmark maksimal 300 karakter"),
+                (
+                    {"walking_directions": "x" * 1001},
+                    "Kolom walking_directions maksimal 1000 karakter",
+                ),
+                ({"notes": "x" * 2001}, "Kolom notes maksimal 2000 karakter"),
+            ):
+                response = petugas.post(
+                    f"/internal/titik/{spot_id}/usulkan",
+                    data={"csrf_token": token, "existence_status": "ada", **overrides},
+                )
+                assert response.status_code == 400, overrides
+                assert message in response.text, overrides
 
-            placement_response = petugas.post(
-                f"/internal/penempatan/{info['placement_id']}/usulkan",
-                data={
-                    "csrf_token": token,
-                    "action": "replace",
-                    "effective_to": date.today().isoformat(),
-                    "operator_name": "x" * 151,
-                },
-            )
-            assert placement_response.status_code == 400
-            assert "Kolom operator_name maksimal 150 karakter" in placement_response.text
+            for overrides, message in (
+                (
+                    {"operator_name": "x" * 151},
+                    "Kolom operator_name maksimal 150 karakter",
+                ),
+                ({"notes": "x" * 2001}, "Kolom notes maksimal 2000 karakter"),
+            ):
+                response = petugas.post(
+                    f"/internal/penempatan/{info['placement_id']}/usulkan",
+                    data={
+                        "csrf_token": token,
+                        "action": "replace",
+                        "effective_to": date.today().isoformat(),
+                        **overrides,
+                    },
+                )
+                assert response.status_code == 400, overrides
+                assert message in response.text, overrides
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_proposal_and_venue_forms_include_field_maxlengths():
+    with SessionLocal() as db:
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+        venue_id = venue.id
+    info = _create_spot_with_placement("batas-form")
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            pages = {
+                "/internal/usulan-baru": [
+                    ("spot_name", 200),
+                    ("walking_directions", 1000),
+                    ("research_notes", 2000),
+                    ("photo_caption", 300),
+                    ("source_url", 600),
+                ],
+                f"/internal/titik/{spot_id}/usulkan": [
+                    ("floor", 50),
+                    ("walking_directions", 1000),
+                    ("notes", 2000),
+                    ("source_url", 600),
+                ],
+                f"/internal/penempatan/{info['placement_id']}/usulkan": [
+                    ("notes", 2000),
+                    ("operator_name", 150),
+                ],
+            }
+            for path, fields in pages.items():
+                html = petugas.get(path).text
+                for field_name, max_length in fields:
+                    assert re.search(rf'name="{field_name}"[^>]*maxlength="{max_length}"', html), (
+                        path,
+                        field_name,
+                    )
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            html = admin.get(f"/admin/venue/{venue_id}/edit").text
+            for field_name, max_length in (("name", 200), ("address", 400), ("opening_hours", 300)):
+                assert re.search(rf'name="{field_name}"[^>]*maxlength="{max_length}"', html), (
+                    field_name
+                )
     finally:
         _delete_test_spot(info["spot_id"])
 
@@ -6418,3 +6710,162 @@ def test_spot_update_rejects_invalid_access_groups_dates_method_and_confidence()
             ).all()
         )
         assert after == before
+
+
+def test_rating_correction_rejects_version_approved_during_request(monkeypatch):
+    from app.routes import ratings as ratings_routes
+
+    info = _create_spot_with_placement("koreksi-race-approve")
+    placement_id = info["placement_id"]
+    area_id = body_area_id("punggung")
+    original_parse = ratings_routes.parse_rating_scores
+
+    async def approve_pending_during_request(request, placement):
+        scores = await original_parse(request, placement)
+        with SessionLocal() as other:
+            rating = other.scalar(
+                select(models.Rating).where(
+                    models.Rating.placement_id == placement_id,
+                    models.Rating.user_id.is_not(None),
+                )
+            )
+            if rating is not None and rating.pending_version_id:
+                pending = other.get(models.RatingVersion, rating.pending_version_id)
+                pending.status = "approved"
+                rating.active_version_id = pending.id
+                rating.pending_version_id = None
+                other.commit()
+        return scores
+
+    try:
+        with TestClient(app) as user:
+            login(user, "user@example.com", "User123!")
+            user.get(f"/nilai/{placement_id}")
+            submitted = user.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "2",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in submitted.text
+            rating_id = re.search(r"/ratings/([^/]+)/koreksi", submitted.text).group(1)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(ratings_routes, "parse_rating_scores", approve_pending_during_request)
+                response = user.post(
+                    f"/ratings/{rating_id}/koreksi",
+                    data={
+                        "csrf_token": csrf(user),
+                        "usage_date": "2026-11-03",
+                        f"score_{area_id}": "4",
+                    },
+                    follow_redirects=True,
+                )
+            assert response.status_code == 200
+            assert "Status rating sudah berubah" in response.text
+
+        with SessionLocal() as db:
+            rating = db.get(models.Rating, rating_id)
+            versions = list(rating.versions)
+            assert len(versions) == 1
+            assert versions[0].status == "approved"
+            assert rating.active_version_id == versions[0].id
+            assert rating.pending_version_id is None
+            assert versions[0].usage_date == date(2026, 11, 2)
+            assert [(s.body_area_id, s.stars) for s in versions[0].scores] == [(area_id, 2)]
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_apply_spot_update_rejects_concurrent_version_bump():
+    info = _create_spot_with_placement("spot-update-race")
+    try:
+        with SessionLocal() as db:
+            admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+            change = models.ChangeRequest(
+                submitter_id=admin.id,
+                kind="spot_update",
+                target_spot_id=info["spot_id"],
+                base_version=1,
+                payload_json=json.dumps({"changes": {"zone_landmark": "Zona usulan balap"}}),
+                status="submitted",
+            )
+            db.add(change)
+            db.commit()
+            change_id = change.id
+
+        with SessionLocal() as db:
+            admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+            change = db.get(models.ChangeRequest, change_id)
+            spot = change.target_spot
+            assert spot.version == 1
+            with SessionLocal() as other:
+                other_spot = other.get(models.Spot, info["spot_id"])
+                other_spot.version = 2
+                other_spot.zone_landmark = "Zona pemenang lain"
+                other.commit()
+
+            with pytest.raises(ValueError, match="sudah berubah"):
+                services.apply_spot_update(db, change, admin, "lapangan")
+            db.rollback()
+
+        with SessionLocal() as db:
+            spot = db.get(models.Spot, info["spot_id"])
+            assert spot.version == 2
+            assert spot.zone_landmark == "Zona pemenang lain"
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_apply_placement_change_rejects_concurrent_close():
+    info = _create_spot_with_placement("placement-race")
+    try:
+        with SessionLocal() as db:
+            admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+            change = models.ChangeRequest(
+                submitter_id=admin.id,
+                kind="placement_replace",
+                target_spot_id=info["spot_id"],
+                payload_json=json.dumps(
+                    {
+                        "placement_id": info["placement_id"],
+                        "action": "replace",
+                        "effective_to": "2026-11-20",
+                        "replacement": {"quantity": 1},
+                    }
+                ),
+                status="submitted",
+            )
+            db.add(change)
+            db.commit()
+            change_id = change.id
+
+        with SessionLocal() as db:
+            admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
+            change = db.get(models.ChangeRequest, change_id)
+            placement = db.get(models.Placement, info["placement_id"])
+            assert placement.effective_to is None
+            with SessionLocal() as other:
+                other_placement = other.get(models.Placement, info["placement_id"])
+                other_placement.effective_to = date(2026, 11, 10)
+                other.commit()
+
+            with pytest.raises(ValueError, match="sudah berakhir"):
+                services.apply_placement_change(db, change, admin)
+            db.rollback()
+
+        with SessionLocal() as db:
+            placement = db.get(models.Placement, info["placement_id"])
+            assert placement.effective_to == date(2026, 11, 10)
+            replacements = db.scalars(
+                select(models.Placement).where(
+                    models.Placement.spot_id == info["spot_id"],
+                    models.Placement.id != info["placement_id"],
+                )
+            ).all()
+            assert replacements == []
+    finally:
+        _delete_test_spot(info["spot_id"])

@@ -114,6 +114,51 @@ def test_first_boot_creates_schema_migrates_and_seeds(first_boot):
     assert first_boot["first"] == first_boot["second"], "seed_database is not idempotent"
 
 
+def test_run_migrations_serializes_concurrent_workers(pg_engine, first_boot, monkeypatch):
+    """Two workers booting together must not race schema_migrations inserts."""
+    import threading
+
+    probe_name = "9999_concurrent_boot_probe"
+    with pg_engine.begin() as conn:
+        conn.execute(
+            text("DELETE FROM schema_migrations WHERE name = :name"),
+            {"name": probe_name},
+        )
+    monkeypatch.setitem(app_db.SCHEMA_MIGRATIONS, probe_name, ("SELECT pg_sleep(0.5)",))
+
+    errors = []
+    barrier = threading.Barrier(2)
+
+    def worker():
+        try:
+            barrier.wait(timeout=5)
+            app_db.run_migrations()
+        except Exception as exc:  # pragma: no cover - surfaced through the assertion
+            errors.append(exc)
+
+    try:
+        with patch.object(app_db, "engine", pg_engine):
+            threads = [threading.Thread(target=worker) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=15)
+
+        assert errors == []
+        with pg_engine.connect() as conn:
+            count = conn.execute(
+                text("SELECT COUNT(*) FROM schema_migrations WHERE name = :name"),
+                {"name": probe_name},
+            ).scalar()
+        assert count == 1
+    finally:
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM schema_migrations WHERE name = :name"),
+                {"name": probe_name},
+            )
+
+
 def test_write_read_roundtrip(pg_engine, first_boot):
     """Insert and read back one row; an existing schema alone proves nothing."""
     assert "venues" in first_boot["tables"]

@@ -134,6 +134,49 @@ class Base(DeclarativeBase):
     pass
 
 
+# Arbitrary constant key for pg_advisory_xact_lock so concurrent workers booting
+# at the same time apply schema migrations one at a time.
+MIGRATION_LOCK_KEY = 0x4B50465F
+
+
+def _ensure_photo_storage_name_constraint(conn) -> None:
+    """Add the staged-name guard to photos tables created before the constraint existed."""
+    if conn.dialect.name == "postgresql":
+        exists = conn.execute(
+            text(
+                "SELECT 1 FROM pg_constraint "
+                "WHERE conname = 'ck_photos_storage_name' "
+                "AND conrelid = 'photos'::regclass"
+            )
+        ).first()
+        if exists is None:
+            conn.execute(
+                text(
+                    "ALTER TABLE photos ADD CONSTRAINT ck_photos_storage_name "
+                    "CHECK (substr(storage_name, 1, 7) = 'staged-')"
+                )
+            )
+        return
+    # SQLite cannot add a table constraint in place; triggers enforce the same
+    # prefix rule for new writes while upload_path() still guards reads.
+    conn.execute(
+        text(
+            "CREATE TRIGGER IF NOT EXISTS trg_photos_storage_name_insert "
+            "BEFORE INSERT ON photos FOR EACH ROW "
+            "WHEN substr(NEW.storage_name, 1, 7) != 'staged-' "
+            "BEGIN SELECT RAISE(ABORT, 'ck_photos_storage_name'); END"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE TRIGGER IF NOT EXISTS trg_photos_storage_name_update "
+            "BEFORE UPDATE ON photos FOR EACH ROW "
+            "WHEN substr(NEW.storage_name, 1, 7) != 'staged-' "
+            "BEGIN SELECT RAISE(ABORT, 'ck_photos_storage_name'); END"
+        )
+    )
+
+
 # create_all only creates missing tables, so schema changes to existing tables
 # are applied here as idempotent migrations tracked in schema_migrations.
 SCHEMA_MIGRATIONS = {
@@ -152,6 +195,7 @@ SCHEMA_MIGRATIONS = {
         "CREATE INDEX IF NOT EXISTS ix_anonymous_subjects_last_seen"
         " ON anonymous_subjects (last_seen_at)",
     ),
+    "0003_photos_storage_name_check": (_ensure_photo_storage_name_constraint,),
 }
 
 
@@ -169,9 +213,20 @@ def ensure_data_dirs() -> None:
         db_parent.mkdir(parents=True, exist_ok=True)
 
 
+def _acquire_migration_lock(conn) -> None:
+    """Serialize migrations on PostgreSQL; SQLite already locks writers."""
+    if conn.dialect.name != "postgresql":
+        return
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(:key)"),
+        {"key": MIGRATION_LOCK_KEY},
+    )
+
+
 def run_migrations() -> None:
     """Apply pending schema migrations and record them in schema_migrations."""
     with engine.begin() as conn:
+        _acquire_migration_lock(conn)
         conn.execute(
             text(
                 "CREATE TABLE IF NOT EXISTS schema_migrations ("
@@ -183,7 +238,10 @@ def run_migrations() -> None:
             if name in applied:
                 continue
             for statement in statements:
-                conn.execute(text(statement))
+                if callable(statement):
+                    statement(conn)
+                else:
+                    conn.execute(text(statement))
             conn.execute(
                 text(
                     "INSERT INTO schema_migrations (name, applied_at) VALUES (:name, :applied_at)"
