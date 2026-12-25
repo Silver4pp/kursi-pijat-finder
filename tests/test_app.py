@@ -777,6 +777,76 @@ def test_rating_page_reports_unavailable_placement_without_supported_areas():
         _delete_test_spot(info["spot_id"])
 
 
+def test_rating_rejected_and_correction_blocked_when_spot_tidak_ada():
+    info = _create_spot_with_placement("rating-tidak-ada")
+    placement_id = info["placement_id"]
+    area_id = body_area_id("punggung")
+    try:
+        with TestClient(app) as user:
+            login(user, "user@example.com", "User123!")
+            user.get(f"/nilai/{placement_id}")
+            submitted = user.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "2",
+                },
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in submitted.text
+            rating_id = re.search(r"/ratings/([^/]+)/koreksi", submitted.text).group(1)
+
+            with SessionLocal() as db:
+                db.get(models.Spot, info["spot_id"]).existence_status = "tidak_ada"
+                db.commit()
+
+            detail = user.get(f"/venue/{info['venue_slug']}/titik/{info['spot_slug']}")
+            assert detail.status_code == 200
+            assert f'href="/nilai/{placement_id}"' not in detail.text
+            assert "titik ini sudah ditandai tidak ada" in detail.text
+
+            page = user.get(f"/nilai/{placement_id}")
+            assert page.status_code == 200
+            assert "Rating belum dibuka" in page.text
+            assert "Titik ini sudah ditandai tidak ada" in page.text
+            assert "rating-form" not in page.text
+
+            posted = user.post(
+                f"/nilai/{placement_id}",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-02",
+                    f"score_{area_id}": "4",
+                },
+            )
+            assert posted.status_code == 404
+            assert "belum dibuka" in posted.text
+
+            corrected = user.post(
+                f"/ratings/{rating_id}/koreksi",
+                data={
+                    "csrf_token": csrf(user),
+                    "usage_date": "2026-11-03",
+                    f"score_{area_id}": "4",
+                },
+            )
+            assert corrected.status_code == 404
+            assert "belum dibuka" in corrected.text
+
+        with SessionLocal() as db:
+            ratings = db.scalars(
+                select(models.Rating).where(models.Rating.placement_id == placement_id)
+            ).all()
+            assert len(ratings) == 1
+            assert len(ratings[0].versions) == 1
+            assert [(s.body_area_id, s.stars) for s in ratings[0].versions[0].scores] == [
+                (area_id, 2)
+            ]
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
 def test_rating_mutations_require_ownership_and_missing_rating_returns_404():
     info = _create_spot_with_placement("rating-akses")
     area_id = body_area_id("punggung")
@@ -5759,6 +5829,7 @@ def test_internal_routes_require_staff_and_validate_proposal_inputs():
                     "Kolom duration_minutes harus berupa bilangan bulat",
                 ),
                 ({"existence_status": "hilang"}, "Status keberadaan tidak dikenali"),
+                ({"photo_intended_use": "sembarang"}, "Tujuan foto tidak dikenali"),
             ]
             for overrides, message in cases:
                 response = petugas.post("/internal/usulan-baru", data={**base, **overrides})

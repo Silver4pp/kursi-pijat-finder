@@ -66,6 +66,8 @@
       <div class="placement-actions">
         {% if placement.can_rate %}
           <a class="button primary" href="/nilai/{{ placement.id }}">{{ icon('star') }} Lihat ringkasan dan beri rating</a>
+        {% elif spot.existence_status != 'ada' %}
+          <p class="muted">Rating baru tidak dibuka karena titik ini sudah ditandai tidak ada.</p>
         {% else %}
           <p class="muted">Rating belum dibuka karena merk, tipe, atau area pijatnya belum dikonfirmasi.</p>
         {% endif %}

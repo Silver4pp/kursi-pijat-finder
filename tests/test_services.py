@@ -393,6 +393,20 @@ def test_text_field_limits_accept_boundary_values_and_reject_overflow():
         services.validate_text_fields({"name": "x" * 201}, "venue")
 
 
+@pytest.mark.parametrize("intended_use", ["nilai-asing", ["publik"]])
+def test_validate_create_location_payload_rejects_unknown_photo_intended_use(intended_use):
+    with pytest.raises(ValueError, match="Tujuan foto tidak dikenali"):
+        services.validate_create_location_payload({"photo": {"intended_use": intended_use}})
+
+
+@pytest.mark.parametrize(
+    "intended_use", ["", "bukti_internal", "bukti_internal_dan_publik", "publik"]
+)
+def test_validate_create_location_payload_accepts_supported_photo_intended_use(intended_use):
+    payload = {"photo": {"intended_use": intended_use}}
+    assert services.validate_create_location_payload(payload) is None
+
+
 @pytest.mark.parametrize(
     ("section", "field_name", "max_length"),
     [

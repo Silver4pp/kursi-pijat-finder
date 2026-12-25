@@ -279,6 +279,8 @@ class Placement(Base):
             and self.chair_type_id
             and self.chair_type
             and self.chair_type.supported_areas
+            and self.spot is not None
+            and self.spot.existence_status == "ada"
         )
 
 

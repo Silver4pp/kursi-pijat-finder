@@ -228,6 +228,9 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
     existence = clean("existence_status") or "ada"
     if existence not in EXISTENCE_STATUSES:
         raise HTTPException(400, "Status keberadaan tidak dikenali")
+    photo_intended_use = clean("photo_intended_use") or "bukti_internal"
+    if photo_intended_use not in services.PHOTO_INTENDED_USES:
+        raise HTTPException(400, "Tujuan foto tidak dikenali")
     venue_category = clean("venue_category") or "lainnya"
     if venue_category not in CATEGORIES:
         raise HTTPException(400, "Kategori venue tidak dikenali")
@@ -303,7 +306,7 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
             "research_notes": clean("research_notes"),
         },
         "photo": {
-            "intended_use": clean("photo_intended_use") or "bukti_internal",
+            "intended_use": photo_intended_use,
             "caption": clean("photo_caption"),
             "license_note": clean("photo_license_note"),
         },

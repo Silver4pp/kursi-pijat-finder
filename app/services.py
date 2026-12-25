@@ -114,6 +114,8 @@ METHOD_LABELS = {
     "kunjungan": "kunjungan lapangan",
 }
 
+PHOTO_INTENDED_USES = {"bukti_internal", "bukti_internal_dan_publik", "publik"}
+
 
 def slugify(value: str) -> str:
     normalized = unicodedata.normalize("NFKD", value or "")
@@ -440,6 +442,9 @@ def validate_text_fields(values: dict, group: str) -> None:
 def validate_create_location_payload(payload: dict) -> None:
     for group in ("venue", "spot", "placement", "verification", "photo"):
         validate_text_fields(payload.get(group) or {}, group)
+    intended_use = (payload.get("photo") or {}).get("intended_use") or "bukti_internal"
+    if not isinstance(intended_use, str) or intended_use not in PHOTO_INTENDED_USES:
+        raise ValueError("Tujuan foto tidak dikenali")
 
 
 def validate_spot_update_payload(payload: dict) -> None:

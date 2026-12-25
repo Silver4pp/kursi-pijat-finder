@@ -13,7 +13,11 @@
 {% if rating_unavailable %}
 <section class="content-card narrow">
   <h2>Rating belum dibuka</h2>
+  {% if placement.spot.existence_status != 'ada' %}
+  <p>Titik ini sudah ditandai tidak ada. Rating baru dan koreksi belum dapat dikirim; rating lama tetap tersimpan.</p>
+  {% else %}
   <p>Merk, tipe, atau daftar area pijat pada tipe ini belum lengkap. Rating dibuka setelah admin mengonfirmasi fitur areanya.</p>
+  {% endif %}
 </section>
 {% else %}
 <section class="content-section narrow">
