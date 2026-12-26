@@ -873,8 +873,11 @@ def apply_placement_change(db: Session, change_request: models.ChangeRequest, ad
     spot = placement.spot
     new_placement = None
     if action == "replace":
+        # is_active is inclusive of effective_to, so start the replacement the
+        # following day to keep the two placements from overlapping.
+        replacement_start = effective_to + timedelta(days=1)
         new_placement = _create_placement(
-            db, spot.id, payload.get("replacement") or {}, effective_to
+            db, spot.id, payload.get("replacement") or {}, replacement_start
         )
         event_type = "placement_replaced"
         event_placement_id = new_placement.id

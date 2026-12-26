@@ -4707,7 +4707,7 @@ def test_placement_replacement_requires_approval_and_retires_old_placement():
             assert new_placement.id != old_placement.id
             assert new_placement.brand_id == replacement_brand_id
             assert new_placement.chair_type_id == replacement_type_id
-            assert new_placement.effective_from == date(2026, 11, 10)
+            assert new_placement.effective_from == date(2026, 11, 11)
             assert new_placement.quantity == 3
             assert new_placement.price_idr == 20000
             assert new_placement.duration_minutes == 20
