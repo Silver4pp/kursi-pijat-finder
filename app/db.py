@@ -177,6 +177,31 @@ def _ensure_photo_storage_name_constraint(conn) -> None:
     )
 
 
+def _ensure_chair_type_slug_unique(conn) -> None:
+    """Deduplicate legacy chair type slugs before adding the unique index."""
+    rows = conn.execute(text("SELECT id, slug FROM chair_types ORDER BY slug, id")).all()
+    taken = {row[1] for row in rows}
+    seen = set()
+    for row_id, slug in rows:
+        if slug not in seen:
+            seen.add(slug)
+            continue
+        base = (slug or "")[:160].rstrip("-") or "tipe"
+        number = 2
+        candidate = f"{base}-{number}"
+        while candidate in taken:
+            number += 1
+            candidate = f"{base}-{number}"
+        taken.add(candidate)
+        conn.execute(
+            text("UPDATE chair_types SET slug = :slug WHERE id = :id"),
+            {"slug": candidate, "id": row_id},
+        )
+    conn.execute(
+        text("CREATE UNIQUE INDEX IF NOT EXISTS ux_chair_types_slug ON chair_types (slug)")
+    )
+
+
 # create_all only creates missing tables, so schema changes to existing tables
 # are applied here as idempotent migrations tracked in schema_migrations.
 SCHEMA_MIGRATIONS = {
@@ -196,6 +221,7 @@ SCHEMA_MIGRATIONS = {
         " ON anonymous_subjects (last_seen_at)",
     ),
     "0003_photos_storage_name_check": (_ensure_photo_storage_name_constraint,),
+    "0004_chair_type_slug_unique": (_ensure_chair_type_slug_unique,),
 }
 
 

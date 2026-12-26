@@ -408,6 +408,99 @@ def test_validate_create_location_payload_accepts_supported_photo_intended_use(i
 
 
 @pytest.mark.parametrize(
+    ("validator", "payload"),
+    [
+        (services.validate_create_location_payload, []),
+        (services.validate_create_location_payload, {"venue": ["bukan"]}),
+        (services.validate_create_location_payload, {"photo": "publik"}),
+        (services.validate_spot_update_payload, []),
+        (services.validate_spot_update_payload, {"changes": "bukan"}),
+        (services.validate_placement_change_payload, []),
+        (services.validate_placement_change_payload, {"action": "replace", "replacement": ["x"]}),
+        (services.validate_placement_change_payload, {"action": ["close"]}),
+    ],
+)
+def test_payload_validators_reject_malformed_sections(validator, payload):
+    with pytest.raises(ValueError, match="Format data usulan tidak valid|tidak dikenali"):
+        validator(payload)
+
+
+def test_validate_text_fields_rejects_non_mapping():
+    with pytest.raises(ValueError, match="Format data usulan tidak valid"):
+        services.validate_text_fields(["bukan"], "venue")
+
+
+@pytest.mark.parametrize("codes", ["umum", {"umum": True}, 3])
+def test_resolve_access_groups_rejects_non_list(codes):
+    with SessionLocal() as db, pytest.raises(ValueError, match="wajib berupa daftar"):
+        services._resolve_access_groups(db, codes)
+
+
+def test_apply_create_location_rejects_missing_required_fields():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        change = SimpleNamespace(
+            payload_json=json.dumps({"venue": {}, "spot": {}}),
+            id="req-kurang",
+            submitter_id=admin.id,
+            staged_photo_name=None,
+        )
+        with pytest.raises(ValueError, match="wajib dilengkapi"):
+            services.apply_create_location(db, change, admin)
+        db.rollback()
+
+
+def test_apply_create_location_rejects_blank_spot_fields():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        change = SimpleNamespace(
+            payload_json=json.dumps(
+                {
+                    "venue": {
+                        "name": "Venue Titik Uji",
+                        "category": "mall",
+                        "address": "Jl. Titik Uji",
+                        "admin_city": "Jakarta Pusat",
+                        "latitude": "-6.2",
+                        "longitude": "106.8",
+                    },
+                    "spot": {"name": "", "floor": " ", "zone_landmark": None},
+                }
+            ),
+            id="req-titik",
+            submitter_id=admin.id,
+            staged_photo_name=None,
+        )
+        with pytest.raises(
+            ValueError, match="Data titik wajib dilengkapi: name, floor, zone_landmark"
+        ):
+            services.apply_create_location(db, change, admin)
+        db.rollback()
+
+
+def test_searchable_expression_uses_dialect_appropriate_string_aggregate():
+    from sqlalchemy import select
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    sqlite_sql = str(
+        select(services._searchable_expression("sqlite")).compile(dialect=sqlite.dialect())
+    )
+    postgres_sql = str(
+        select(services._searchable_expression("postgresql")).compile(dialect=postgresql.dialect())
+    )
+    assert "group_concat(" in sqlite_sql
+    assert "string_agg(" in postgres_sql
+
+
+def test_create_placement_rejects_non_list_payment_methods():
+    with SessionLocal() as db:
+        spot = _published_spot(db)
+        with pytest.raises(ValueError, match="metode pembayaran"):
+            services._create_placement(db, spot.id, {"payment_methods": "qris"}, date(2026, 11, 1))
+        db.rollback()
+
+
+@pytest.mark.parametrize(
     ("section", "field_name", "max_length"),
     [
         ("venue", "name", 200),
@@ -740,6 +833,83 @@ def test_filter_spots_counts_spots_hidden_by_unknown_quantity():
 
         assert result.spots == []
         assert result.hidden_unknown_qty == 1
+        db.rollback()
+
+
+def test_filter_spots_q_matches_active_placement_names_and_skips_future():
+    with SessionLocal() as db:
+        group = db.scalar(select(models.AccessGroup).where(models.AccessGroup.code == "umum"))
+        venue = models.Venue(
+            name="Venue Pencarian SQL",
+            slug="venue-pencarian-sql",
+            category="mall",
+            address="Jl. Pencarian 1",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+            is_published=True,
+        )
+        brand = models.Brand(name="Merek Pencarian Unik", slug="merek-pencarian-unik")
+        chair_type = models.ChairType(
+            brand=brand, name="Tipe Pencarian Unik", slug="tipe-pencarian-unik"
+        )
+        operator = models.Operator(name="Operator Pencarian Unik")
+        future_brand = models.Brand(name="Merek Masa Depan Unik", slug="merek-masa-depan-unik")
+        future_type = models.ChairType(
+            brand=future_brand, name="Tipe Masa Depan Unik", slug="tipe-masa-depan-unik"
+        )
+        db.add_all([venue, brand, chair_type, operator, future_brand, future_type])
+        db.flush()
+        spot = models.Spot(
+            venue_id=venue.id,
+            name="Titik Pencarian Penempatan",
+            slug="titik-pencarian-penempatan",
+            floor="12",
+            zone_landmark="Dekat patokan pencarian",
+            access_groups=[group],
+            is_published=True,
+        )
+        future_spot = models.Spot(
+            venue_id=venue.id,
+            name="Titik Masa Depan Penempatan",
+            slug="titik-masa-depan-penempatan",
+            floor="13",
+            zone_landmark="Dekat patokan masa depan",
+            access_groups=[group],
+            is_published=True,
+        )
+        db.add_all([spot, future_spot])
+        db.flush()
+        db.add(
+            models.Placement(
+                spot_id=spot.id,
+                brand_id=brand.id,
+                chair_type_id=chair_type.id,
+                operator_id=operator.id,
+                effective_from=date.today(),
+                is_published=True,
+            )
+        )
+        db.add(
+            models.Placement(
+                spot_id=future_spot.id,
+                brand_id=future_brand.id,
+                chair_type_id=future_type.id,
+                effective_from=date.today() + timedelta(days=1),
+                is_published=True,
+            )
+        )
+        db.flush()
+        for term in (
+            "merek pencarian unik",
+            "tipe pencarian unik",
+            "operator pencarian unik",
+            "jakarta pusat titik pencarian",
+        ):
+            result = services.filter_spots(db, {"q": term})
+            assert spot.id in [item.id for item in result.spots], term
+        future_result = services.filter_spots(db, {"q": "merek masa depan unik"})
+        assert future_spot.id not in [item.id for item in future_result.spots]
         db.rollback()
 
 

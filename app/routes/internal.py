@@ -1,10 +1,12 @@
 """Internal workspace for data-entry staff: dashboards and change proposals."""
 
 import json
+import logging
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload, selectinload
 from starlette.datastructures import FormData, UploadFile
 
@@ -19,12 +21,14 @@ from ..web import (
     page_window,
     pager_prefix,
     redirect_with_flash,
+    remove_staged_photo,
     render,
     require_user,
     save_staged_photo,
 )
 
 router = APIRouter()
+logger = logging.getLogger("kpf")
 
 INTERNAL_REQUEST_PAGE_SIZE = 10
 INTERNAL_SPOT_PAGE_SIZE = 12
@@ -327,8 +331,16 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
         staged_photo_name=staged_name,
         status="submitted",
     )
-    db.add(change_request)
-    db.commit()
+    try:
+        db.add(change_request)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        remove_staged_photo(staged_name)
+        logger.exception("Gagal menyimpan usulan lokasi baru")
+        return redirect_with_flash(
+            "/internal/usulan-baru", "Usulan gagal disimpan. Silakan coba lagi."
+        )
     return redirect_with_flash(
         "/internal", "Usulan lokasi terkirim dan menunggu pemeriksaan admin."
     )

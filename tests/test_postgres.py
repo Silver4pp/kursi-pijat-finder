@@ -114,6 +114,12 @@ def test_first_boot_creates_schema_migrates_and_seeds(first_boot):
     assert first_boot["first"] == first_boot["second"], "seed_database is not idempotent"
 
 
+def test_chair_type_slug_unique_index_exists_on_postgres(pg_engine, first_boot):
+    indexes = {index["name"]: index for index in inspect(pg_engine).get_indexes("chair_types")}
+    assert indexes["ux_chair_types_slug"]["unique"]
+    assert "0004_chair_type_slug_unique" in first_boot["migrations"]
+
+
 def test_run_migrations_serializes_concurrent_workers(pg_engine, first_boot, monkeypatch):
     """Two workers booting together must not race schema_migrations inserts."""
     import threading

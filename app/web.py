@@ -279,9 +279,8 @@ def save_staged_photo(upload: UploadFile | None):
     return name
 
 
-def discard_staged_photo(change_request: models.ChangeRequest):
-    """Remove the staged upload of a change request that will not be applied."""
-    name = change_request.staged_photo_name
+def remove_staged_photo(name: str | None) -> None:
+    """Delete a staged upload by name, ignoring unsafe or missing paths."""
     if not name:
         return
     try:
@@ -291,6 +290,11 @@ def discard_staged_photo(change_request: models.ChangeRequest):
         pass
     except OSError:
         logging.getLogger("kpf").warning("Gagal menghapus foto staged %s", name, exc_info=True)
+
+
+def discard_staged_photo(change_request: models.ChangeRequest):
+    """Remove the staged upload of a change request that will not be applied."""
+    remove_staged_photo(change_request.staged_photo_name)
     change_request.staged_photo_name = None
 
 

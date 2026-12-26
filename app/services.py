@@ -426,6 +426,8 @@ def parse_bounded_int(value, field_name: str) -> int:
 
 def validate_text_fields(values: dict, group: str) -> None:
     """Reject text values longer than the matching database column allows."""
+    if not isinstance(values, dict):
+        raise ValueError("Format data usulan tidak valid")
     for field_name, max_length in TEXT_FIELD_LIMITS[group].items():
         value = values.get(field_name)
         if value is None:
@@ -439,27 +441,50 @@ def validate_text_fields(values: dict, group: str) -> None:
             raise ValueError(f"Kolom {field_name} maksimal {max_length} karakter")
 
 
+def _require_mapping(value, label: str) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"Format data usulan tidak valid: {label}")
+    return value
+
+
 def validate_create_location_payload(payload: dict) -> None:
+    if not isinstance(payload, dict):
+        raise ValueError("Format data usulan tidak valid")
     for group in ("venue", "spot", "placement", "verification", "photo"):
-        validate_text_fields(payload.get(group) or {}, group)
-    intended_use = (payload.get("photo") or {}).get("intended_use") or "bukti_internal"
+        validate_text_fields(_require_mapping(payload.get(group), group), group)
+    photo = payload.get("photo") or {}
+    intended_use = photo.get("intended_use") or "bukti_internal"
     if not isinstance(intended_use, str) or intended_use not in PHOTO_INTENDED_USES:
         raise ValueError("Tujuan foto tidak dikenali")
 
 
 def validate_spot_update_payload(payload: dict) -> None:
-    validate_text_fields(payload.get("changes") or {}, "spot_changes")
+    if not isinstance(payload, dict):
+        raise ValueError("Format data usulan tidak valid")
+    validate_text_fields(_require_mapping(payload.get("changes"), "changes"), "spot_changes")
     validate_text_fields(payload, "verification")
 
 
 def validate_placement_change_payload(payload: dict) -> None:
+    if not isinstance(payload, dict):
+        raise ValueError("Format data usulan tidak valid")
     validate_text_fields(payload, "placement_change")
-    if payload.get("action") == "replace":
-        validate_text_fields(payload.get("replacement") or {}, "placement")
+    action = payload.get("action")
+    if action is not None and not isinstance(action, str):
+        raise ValueError("Format data usulan tidak valid: action")
+    replacement = payload.get("replacement")
+    if replacement is not None and not isinstance(replacement, dict):
+        raise ValueError("Format data usulan tidak valid: replacement")
+    if action == "replace":
+        validate_text_fields(replacement or {}, "placement")
 
 
 def _resolve_access_groups(db: Session, codes) -> list[models.AccessGroup]:
     """Map access codes to groups and reject codes that no longer exist."""
+    if not isinstance(codes, (list, tuple)):
+        raise ValueError("Kelompok akses wajib berupa daftar")
     wanted = []
     for code in codes:
         cleaned = str(code).strip()
@@ -548,6 +573,9 @@ def _create_placement(
                     )
                 )
     operator = get_or_create_named(db, models.Operator, placement_data.get("operator_name"))
+    payment_methods = placement_data.get("payment_methods") or []
+    if not isinstance(payment_methods, (list, tuple)):
+        raise ValueError("Format metode pembayaran tidak valid")
 
     placement = models.Placement(
         spot_id=spot_id,
@@ -573,7 +601,7 @@ def _create_placement(
             else None
         ),
         price_is_starting_from=bool(placement_data.get("price_is_starting_from")),
-        payment_methods=";".join(placement_data.get("payment_methods") or []),
+        payment_methods=";".join(str(item) for item in payment_methods),
         effective_from=effective_from,
         is_published=True,
     )
@@ -586,12 +614,22 @@ def apply_create_location(db: Session, change_request: models.ChangeRequest, adm
     payload = json.loads(change_request.payload_json)
     validate_create_location_payload(payload)
     venue_data = payload.get("venue") or {}
+    spot_data = payload.get("spot") or {}
+    verification = payload.get("verification") or {}
+    photo_data = payload.get("photo") or {}
     venue = None
     if venue_data.get("existing_venue_id"):
         venue = db.get(models.Venue, venue_data["existing_venue_id"])
         if venue is None:
             raise ValueError("Venue lama yang dipilih tidak ditemukan")
     if venue is None:
+        missing_venue = [
+            field
+            for field in ("name", "category", "address", "admin_city", "latitude", "longitude")
+            if venue_data.get(field) is None or str(venue_data.get(field)).strip() == ""
+        ]
+        if missing_venue:
+            raise ValueError("Data venue wajib dilengkapi: " + ", ".join(missing_venue))
         venue = models.Venue(
             name=venue_data["name"],
             slug=unique_slug(db, models.Venue, venue_data["name"]),
@@ -607,7 +645,13 @@ def apply_create_location(db: Session, change_request: models.ChangeRequest, adm
         db.add(venue)
         db.flush()
 
-    spot_data = payload.get("spot") or {}
+    missing_spot = [
+        field
+        for field in ("name", "floor", "zone_landmark")
+        if spot_data.get(field) is None or str(spot_data.get(field)).strip() == ""
+    ]
+    if missing_spot:
+        raise ValueError("Data titik wajib dilengkapi: " + ", ".join(missing_spot))
     spot = models.Spot(
         venue_id=venue.id,
         name=spot_data["name"],
@@ -619,8 +663,8 @@ def apply_create_location(db: Session, change_request: models.ChangeRequest, adm
         access_notes=spot_data.get("access_notes") or None,
         existence_status=spot_data.get("existence_status") or "ada",
         is_published=True,
-        last_verified_at=parse_date(payload.get("verification", {}).get("checked_date")),
-        verification_method=payload.get("verification", {}).get("check_method"),
+        last_verified_at=parse_date(verification.get("checked_date")),
+        verification_method=verification.get("check_method"),
     )
     access_codes = spot_data.get("access_groups") or ["umum"]
     spot.access_groups = _resolve_access_groups(db, access_codes)
@@ -632,10 +676,9 @@ def apply_create_location(db: Session, change_request: models.ChangeRequest, adm
         db,
         spot.id,
         placement_data,
-        parse_date(payload.get("verification", {}).get("checked_date")) or date.today(),
+        parse_date(verification.get("checked_date")) or date.today(),
     )
 
-    verification = payload.get("verification") or {}
     db.add(
         models.VerificationLog(
             spot_id=spot.id,
@@ -653,7 +696,6 @@ def apply_create_location(db: Session, change_request: models.ChangeRequest, adm
         )
     )
 
-    photo_data = payload.get("photo") or {}
     if change_request.staged_photo_name:
         db.add(
             models.Photo(
@@ -916,21 +958,145 @@ class SearchResult:
         return self.distances.get(spot.venue_id)
 
 
+def _like_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _searchable_expression(dialect_name: str):
+    """SQL expression matching the public search text for one spot."""
+    active = _active_placement_predicates()
+
+    def placement_names(column, model, fk_column):
+        if dialect_name == "postgresql":
+            aggregate = func.string_agg(column, literal(" "))
+        else:
+            aggregate = func.group_concat(column, literal(" "))
+        return (
+            select(aggregate)
+            .select_from(models.Placement)
+            .join(model, model.id == fk_column)
+            .where(models.Placement.spot_id == models.Spot.id, *active)
+            .correlate(models.Spot)
+            .scalar_subquery()
+        )
+
+    brand_names = placement_names(models.Brand.name, models.Brand, models.Placement.brand_id)
+    type_names = placement_names(
+        models.ChairType.name, models.ChairType, models.Placement.chair_type_id
+    )
+    operator_names = placement_names(
+        models.Operator.name, models.Operator, models.Placement.operator_id
+    )
+    return func.concat_ws(
+        " ",
+        func.nullif(models.Venue.name, ""),
+        func.nullif(models.Venue.address, ""),
+        func.nullif(models.Venue.admin_city, ""),
+        func.nullif(models.Venue.district, ""),
+        func.nullif(models.Spot.name, ""),
+        func.nullif(models.Spot.floor, ""),
+        func.nullif(models.Spot.zone_landmark, ""),
+        func.nullif(brand_names, ""),
+        func.nullif(type_names, ""),
+        func.nullif(operator_names, ""),
+    )
+
+
 def filter_spots(db: Session, params: dict, *, venue_id: str | None = None) -> SearchResult:
-    # City, category, venue, access, brand, payment, and existence filters run in
-    # SQL; the remaining filters operate on placement payloads and stay in Python
-    # for exact semantics.
+    # All filters run in SQL so pagination and API callers never load rows they
+    # will discard. Distance ordering still runs in Python because haversine is
+    # not portable across SQLite and PostgreSQL.
     access_filter = params.get("access") or ""
     brand_filter = params.get("brand_id") or ""
     payment_filter = params.get("payment") or ""
+    q = (params.get("q") or "").strip().lower()
+    include_unknown_qty = params.get("include_unknown_qty") in {"1", "on", "true", True}
+    min_qty_raw = params.get("min_qty")
+    try:
+        min_qty = int(min_qty_raw) if min_qty_raw not in (None, "") else None
+    except ValueError:
+        min_qty = None
+
+    if payment_filter and payment_filter not in PAYMENT_LABELS:
+        return SearchResult(spots=[])
+
+    conditions = [
+        models.Spot.is_published.is_(True),
+        models.Venue.is_published.is_(True),
+        models.Spot.existence_status == "ada",
+    ]
+    if venue_id:
+        conditions.append(models.Spot.venue_id == venue_id)
+    if params.get("city"):
+        conditions.append(models.Venue.admin_city == params["city"])
+    if params.get("category"):
+        conditions.append(models.Venue.category == params["category"])
+    if access_filter:
+        conditions.append(models.Spot.access_groups.any(models.AccessGroup.code == access_filter))
+
+    placement_predicates = _active_placement_predicates()
+    if brand_filter:
+        placement_predicates.append(models.Placement.brand_id == brand_filter)
+    if payment_filter:
+        escaped = _like_escape(payment_filter)
+        payment_tokens = (
+            literal(";") + func.coalesce(models.Placement.payment_methods, "") + literal(";")
+        )
+        placement_predicates.append(payment_tokens.like(f"%;{escaped};%", escape="\\"))
+    if brand_filter or payment_filter:
+        conditions.append(models.Spot.placements.any(and_(*placement_predicates)))
+
+    if q:
+        searchable = _searchable_expression(db.get_bind().dialect.name)
+        conditions.append(func.lower(searchable).like(f"%{_like_escape(q)}%", escape="\\"))
+
+    if not access_filter:
+        private_only = and_(
+            models.Spot.access_groups.any(),
+            ~models.Spot.access_groups.any(models.AccessGroup.is_private.is_(False)),
+        )
+        visible = ~private_only
+        if q:
+            visible = or_(
+                visible,
+                func.lower(models.Venue.name).like(f"%{_like_escape(q)}%", escape="\\"),
+            )
+        conditions.append(visible)
+
+    has_known_qty = models.Spot.placements.any(
+        and_(*placement_predicates, models.Placement.quantity.is_not(None))
+    )
+    hidden_unknown_qty = 0
+    if min_qty is not None:
+        matching_placement_predicates = [
+            models.Placement.spot_id == models.Spot.id,
+            *placement_predicates,
+        ]
+        qty_sum = (
+            select(func.coalesce(func.sum(models.Placement.quantity), 0))
+            .select_from(models.Placement)
+            .where(*matching_placement_predicates)
+            .correlate(models.Spot)
+            .scalar_subquery()
+        )
+        if include_unknown_qty:
+            conditions.append(or_(~has_known_qty, qty_sum >= min_qty))
+        else:
+            hidden_unknown_qty = (
+                db.scalar(
+                    select(func.count(models.Spot.id))
+                    .select_from(models.Spot)
+                    .join(models.Venue)
+                    .where(*conditions, ~has_known_qty)
+                )
+                or 0
+            )
+            conditions.append(and_(has_known_qty, qty_sum >= min_qty))
+
     stmt = (
         select(models.Spot)
         .join(models.Venue)
-        .where(
-            models.Spot.is_published.is_(True),
-            models.Venue.is_published.is_(True),
-            models.Spot.existence_status == "ada",
-        )
+        .where(*conditions)
         .options(
             selectinload(models.Spot.venue),
             selectinload(models.Spot.placements).selectinload(models.Placement.brand),
@@ -950,80 +1116,7 @@ def filter_spots(db: Session, params: dict, *, venue_id: str | None = None) -> S
             models.Spot.id,
         )
     )
-    if venue_id:
-        stmt = stmt.where(models.Spot.venue_id == venue_id)
-    if params.get("city"):
-        stmt = stmt.where(models.Venue.admin_city == params["city"])
-    if params.get("category"):
-        stmt = stmt.where(models.Venue.category == params["category"])
-    if access_filter:
-        stmt = stmt.where(models.Spot.access_groups.any(models.AccessGroup.code == access_filter))
-    placement_predicates = _active_placement_predicates()
-    if brand_filter:
-        placement_predicates.append(models.Placement.brand_id == brand_filter)
-    # Only known codes are pushed down; unknown codes keep the Python fallback
-    # that rejects every placement.
-    payment_pushed_down = payment_filter in PAYMENT_LABELS
-    if payment_pushed_down:
-        escaped = payment_filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        payment_tokens = (
-            literal(";") + func.coalesce(models.Placement.payment_methods, "") + literal(";")
-        )
-        placement_predicates.append(payment_tokens.like(f"%;{escaped};%", escape="\\"))
-    if brand_filter or payment_pushed_down:
-        stmt = stmt.where(models.Spot.placements.any(and_(*placement_predicates)))
-    spots = list(db.scalars(stmt).unique().all())
-
-    q = (params.get("q") or "").strip().lower()
-    include_unknown_qty = params.get("include_unknown_qty") in {"1", "on", "true", True}
-    min_qty_raw = params.get("min_qty")
-    try:
-        min_qty = int(min_qty_raw) if min_qty_raw not in (None, "") else None
-    except ValueError:
-        min_qty = None
-
-    matched = []
-    hidden_unknown_qty = 0
-    for spot in spots:
-        placements = active_placements(spot)
-        searchable = " ".join(
-            filter(
-                None,
-                [
-                    spot.venue.name,
-                    spot.venue.address,
-                    spot.venue.admin_city,
-                    spot.venue.district or "",
-                    spot.name,
-                    spot.floor,
-                    spot.zone_landmark,
-                    " ".join((p.brand.name if p.brand else "") for p in placements),
-                    " ".join((p.chair_type.name if p.chair_type else "") for p in placements),
-                    " ".join((p.operator.name if p.operator else "") for p in placements),
-                ],
-            )
-        ).lower()
-        if q and q not in searchable:
-            continue
-        matching_placements = [
-            p
-            for p in placements
-            if (not brand_filter or p.brand_id == brand_filter)
-            and (not payment_filter or payment_filter in p.payment_codes)
-        ]
-        if (brand_filter or payment_filter) and not matching_placements:
-            continue
-        searched_venue_directly = bool(q and q in spot.venue.name.lower())
-        if spot.is_private_only and not access_filter and not searched_venue_directly:
-            continue
-        if min_qty is not None:
-            known = [p.quantity for p in matching_placements if p.quantity is not None]
-            enough = (bool(known) and sum(known) >= min_qty) or (not known and include_unknown_qty)
-            if not enough:
-                if not known:
-                    hidden_unknown_qty += 1
-                continue
-        matched.append(spot)
+    matched = list(db.scalars(stmt).unique().all())
 
     lat = params.get("lat")
     lng = params.get("lng")

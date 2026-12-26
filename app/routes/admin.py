@@ -265,6 +265,8 @@ async def decide_change(change_request_id: str, request: Request, db: Session = 
         )
         db.commit()
         return redirect_with_flash("/admin", "Usulan ditolak.")
+    item_id = item.id
+    item_kind = item.kind
     try:
         if item.kind == "create_location":
             spot, _placement = services.apply_create_location(db, item, user)
@@ -284,11 +286,11 @@ async def decide_change(change_request_id: str, request: Request, db: Session = 
             raise ValueError("Jenis usulan belum didukung")
         item.status = "approved"
         db.commit()
-    except (ValueError, DataError, IntegrityError):
+    except (ValueError, KeyError, TypeError, AttributeError, DataError, IntegrityError):
         db.rollback()
-        logger.exception("Gagal menerapkan usulan %s (kind=%s)", item.id, item.kind)
+        logger.exception("Gagal menerapkan usulan %s (kind=%s)", item_id, item_kind)
         return redirect_with_flash(
-            f"/admin/usulan/{item.id}",
+            f"/admin/usulan/{item_id}",
             "Usulan belum dapat diterapkan karena datanya tidak valid. "
             "Pemeriksaan tidak tersimpan.",
         )
@@ -433,7 +435,7 @@ async def decide_rating(version_id: str, request: Request, db: Session = Depends
             db, user.id, "rating", rating.id, f"rating_{version.status}", {"version_id": version.id}
         )
         db.commit()
-    except (ValueError, DataError, IntegrityError):
+    except (ValueError, KeyError, TypeError, AttributeError, DataError, IntegrityError):
         db.rollback()
         logger.exception("Gagal memproses rating %s", version_id)
         return redirect_with_flash(

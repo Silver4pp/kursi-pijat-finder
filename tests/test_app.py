@@ -1632,6 +1632,57 @@ def test_rejected_proposal_discards_staged_photo():
         assert not (UPLOAD_DIR / staged_name).exists()
 
 
+def test_failed_proposal_commit_removes_staged_photo(monkeypatch):
+    from io import BytesIO
+
+    from PIL import Image as PILImage
+    from sqlalchemy import func
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db import UPLOAD_DIR
+
+    buffer = BytesIO()
+    PILImage.new("RGB", (4, 4), "red").save(buffer, format="PNG")
+    photo_bytes = buffer.getvalue()
+    before_files = {path.name for path in UPLOAD_DIR.glob("staged-*")}
+    with SessionLocal() as db:
+        before_requests = db.scalar(select(func.count()).select_from(models.ChangeRequest))
+
+    def fail_commit(self):
+        raise IntegrityError("INSERT INTO change_requests", {}, Exception("boom"))
+
+    with TestClient(app) as petugas:
+        login(petugas, "petugas@example.com", "Petugas123!")
+        petugas.get("/internal/usulan-baru")
+        with monkeypatch.context() as patch:
+            patch.setattr(Session, "commit", fail_commit)
+            response = petugas.post(
+                "/internal/usulan-baru",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "existing_venue_id": "",
+                    "venue_name": "Venue Uji Gagal Simpan",
+                    "venue_category": "lainnya",
+                    "address": "Jl. Uji Gagal No. 1",
+                    "admin_city": "Jakarta Pusat",
+                    "latitude": "-6.1900",
+                    "longitude": "106.8300",
+                    "spot_name": "Titik Uji Gagal Simpan",
+                    "floor": "1",
+                    "zone_landmark": "Di dekat loket uji gagal",
+                    "photo_intended_use": "bukti_internal",
+                },
+                files={"photo": ("contoh.png", photo_bytes, "image/png")},
+                follow_redirects=True,
+            )
+        assert response.status_code == 200
+        assert "Usulan gagal disimpan" in response.text
+
+    assert {path.name for path in UPLOAD_DIR.glob("staged-*")} == before_files
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(models.ChangeRequest)) == before_requests
+
+
 def test_photo_upload_rejects_invalid_format_size_and_dimensions():
     from io import BytesIO
 
@@ -2035,6 +2086,19 @@ def test_search_brand_filter_is_pushed_down_to_sql():
     spot_queries = [s for s in statements if "FROM spots" in s and "JOIN venues" in s]
     assert len(spot_queries) == 1, "\n---\n".join(statements)
     assert "EXISTS" in spot_queries[0] and "placements" in spot_queries[0], spot_queries[0]
+
+
+def test_search_q_and_min_qty_filters_are_pushed_down_to_sql():
+    with TestClient(app) as client:
+        statements = _capture_selects_for_path(
+            client, "/api/v1/venues?q=mall&min_qty=5&include_unknown_qty=1"
+        )
+    spot_queries = [s for s in statements if "FROM spots" in s and "JOIN venues" in s]
+    assert len(spot_queries) == 1, "\n---\n".join(statements)
+    sql = spot_queries[0]
+    assert "LIKE" in sql and "lower(" in sql, sql
+    assert "sum(placements.quantity)" in sql, sql
+    assert "EXISTS" in sql and "placements" in sql, sql
 
 
 def test_venue_spots_api_query_count_does_not_grow_per_body_area():
@@ -3182,6 +3246,73 @@ def test_schema_migrations_add_query_indexes_idempotently(tmp_path):
         assert {"0001_status_indexes", "0002_query_indexes"} <= applied
     finally:
         migrate_engine.dispose()
+
+
+def test_chair_type_slug_unique_index_is_created_on_fresh_schema(tmp_path):
+    fresh_engine = create_engine(f"sqlite:///{tmp_path / 'fresh-chair-types.db'}")
+    app_db.Base.metadata.create_all(fresh_engine)
+    try:
+        indexes = {
+            index["name"]: index for index in inspect(fresh_engine).get_indexes("chair_types")
+        }
+        assert indexes["ux_chair_types_slug"]["unique"]
+    finally:
+        fresh_engine.dispose()
+
+
+def test_chair_type_slug_migration_deduplicates_legacy_rows(tmp_path):
+    from unittest.mock import patch
+
+    from sqlalchemy.exc import IntegrityError
+
+    legacy_engine = create_engine(f"sqlite:///{tmp_path / 'chair-type-slugs.db'}")
+    app_db.Base.metadata.create_all(legacy_engine)
+    try:
+        with legacy_engine.begin() as conn:
+            conn.execute(text("DROP INDEX ux_chair_types_slug"))
+            conn.execute(
+                text(
+                    "INSERT INTO brands (id, name, slug) VALUES "
+                    "('b1', 'Merek A', 'merek-a'), ('b2', 'Merek B', 'merek-b')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO chair_types (id, brand_id, name, slug) VALUES "
+                    "('t1', 'b1', 'Tipe Satu', 'tipe-sama'), "
+                    "('t2', 'b2', 'Tipe Dua', 'tipe-sama'), "
+                    "('t3', 'b1', 'Tipe Tiga', 'tipe-sama-2'), "
+                    "('t4', 'b2', 'Tipe Empat', 'tipe-sama')"
+                )
+            )
+
+        with patch.object(app_db, "engine", legacy_engine):
+            app_db.run_migrations()
+            app_db.run_migrations()
+
+        with legacy_engine.connect() as conn:
+            slugs = dict(conn.execute(text("SELECT id, slug FROM chair_types")).all())
+            applied = set(conn.execute(text("SELECT name FROM schema_migrations")).scalars())
+        assert slugs == {
+            "t1": "tipe-sama",
+            "t2": "tipe-sama-3",
+            "t3": "tipe-sama-2",
+            "t4": "tipe-sama-4",
+        }
+        assert "0004_chair_type_slug_unique" in applied
+        indexes = {
+            index["name"]: index for index in inspect(legacy_engine).get_indexes("chair_types")
+        }
+        assert indexes["ux_chair_types_slug"]["unique"]
+        with legacy_engine.begin() as conn, pytest.raises(IntegrityError):
+            conn.execute(
+                text(
+                    "INSERT INTO chair_types (id, brand_id, name, slug) "
+                    "VALUES ('t5', 'b1', 'Tipe Lima', 'tipe-sama')"
+                )
+            )
+    finally:
+        legacy_engine.dispose()
 
 
 def test_photo_storage_name_migration_handles_postgres_constraint_detection():

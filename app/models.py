@@ -196,7 +196,10 @@ class BodyArea(Base):
 
 class ChairType(Base):
     __tablename__ = "chair_types"
-    __table_args__ = (UniqueConstraint("brand_id", "name", name="uq_brand_type_name"),)
+    __table_args__ = (
+        UniqueConstraint("brand_id", "name", name="uq_brand_type_name"),
+        Index("ux_chair_types_slug", "slug", unique=True),
+    )
 
     id = Column(String, primary_key=True, default=new_id)
     brand_id = Column(String, ForeignKey("brands.id"), nullable=False, index=True)
