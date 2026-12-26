@@ -120,6 +120,12 @@ def test_chair_type_slug_unique_index_exists_on_postgres(pg_engine, first_boot):
     assert "0004_chair_type_slug_unique" in first_boot["migrations"]
 
 
+def test_placement_lookup_indexes_exist_on_postgres(pg_engine, first_boot):
+    indexes = {index["name"] for index in inspect(pg_engine).get_indexes("placements")}
+    assert {"ix_placements_brand_id", "ix_placements_operator_id"} <= indexes
+    assert "0005_placement_lookup_indexes" in first_boot["migrations"]
+
+
 def test_run_migrations_serializes_concurrent_workers(pg_engine, first_boot, monkeypatch):
     """Two workers booting together must not race schema_migrations inserts."""
     import threading

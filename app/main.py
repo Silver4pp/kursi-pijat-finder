@@ -29,8 +29,9 @@ logger = logging.getLogger("kpf")
 
 BASE_DIR = Path(__file__).resolve().parent
 
-# Pages that render account or moderation data must never be cached.
-NO_STORE_PREFIXES = ("/admin", "/internal", "/akun", "/masuk", "/daftar", "/nilai")
+# Pages that render account or moderation data must never be cached. Photo
+# responses default to no-store too; serve_photo opts public photos into caching.
+NO_STORE_PREFIXES = ("/admin", "/internal", "/akun", "/masuk", "/daftar", "/nilai", "/photos/")
 
 
 def configure_logging() -> None:

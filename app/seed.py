@@ -1,10 +1,11 @@
 import logging
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from . import config, models
+from .db import MIGRATION_LOCK_KEY
 from .security import hash_password
 from .services import slugify
 
@@ -33,6 +34,13 @@ ACCESS_GROUPS = [
 ]
 
 
+def _acquire_seed_lock(db: Session) -> None:
+    """Serialize seeding with concurrent PostgreSQL workers and migrations."""
+    if db.get_bind().dialect.name != "postgresql":
+        return
+    db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK_KEY})
+
+
 def seed_database(db: Session) -> None:
     """Create reference data on an empty database, demo content on opt-in.
 
@@ -45,6 +53,7 @@ def seed_database(db: Session) -> None:
     seeded with demo off stays demo-free even if the flag is turned on later;
     reset the database to seed demo content.
     """
+    _acquire_seed_lock(db)
     if (
         db.scalar(select(models.BodyArea)) is not None
         or db.scalar(select(models.User)) is not None

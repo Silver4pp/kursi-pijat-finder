@@ -240,9 +240,9 @@ class Placement(Base):
 
     id = Column(String, primary_key=True, default=new_id)
     spot_id = Column(String, ForeignKey("spots.id"), nullable=False, index=True)
-    brand_id = Column(String, ForeignKey("brands.id"), nullable=True)
+    brand_id = Column(String, ForeignKey("brands.id"), nullable=True, index=True)
     chair_type_id = Column(String, ForeignKey("chair_types.id"), nullable=True)
-    operator_id = Column(String, ForeignKey("operators.id"), nullable=True)
+    operator_id = Column(String, ForeignKey("operators.id"), nullable=True, index=True)
     quantity = Column(Integer, nullable=True)
     quantity_basis = Column(String(50), nullable=True)
     cost_type = Column(String(40), nullable=False, default="belum_diketahui")

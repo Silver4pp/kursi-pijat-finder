@@ -3220,6 +3220,40 @@ def test_migration_lock_uses_postgres_advisory_lock_only():
     assert app_db._acquire_migration_lock(SqliteConnection()) is None
 
 
+def test_seed_lock_uses_postgres_advisory_lock_only():
+    from app import seed as app_seed
+
+    calls = []
+
+    class PostgresSession:
+        def get_bind(self):
+            class Bind:
+                class dialect:
+                    name = "postgresql"
+
+            return Bind()
+
+        def execute(self, statement, params=None):
+            calls.append((str(statement), params))
+
+    class SqliteSession:
+        def get_bind(self):
+            class Bind:
+                class dialect:
+                    name = "sqlite"
+
+            return Bind()
+
+        def execute(self, statement, params=None):
+            raise AssertionError("SQLite seeds are serialized by the database write lock")
+
+    app_seed._acquire_seed_lock(PostgresSession())
+    assert len(calls) == 1
+    assert "pg_advisory_xact_lock" in calls[0][0]
+    assert calls[0][1] == {"key": app_db.MIGRATION_LOCK_KEY}
+    assert app_seed._acquire_seed_lock(SqliteSession()) is None
+
+
 def test_schema_migrations_add_query_indexes_idempotently(tmp_path):
     from unittest.mock import patch
 
@@ -3246,6 +3280,42 @@ def test_schema_migrations_add_query_indexes_idempotently(tmp_path):
         assert {"0001_status_indexes", "0002_query_indexes"} <= applied
     finally:
         migrate_engine.dispose()
+
+
+def test_placement_lookup_indexes_are_created_on_fresh_schema(tmp_path):
+    fresh_engine = create_engine(f"sqlite:///{tmp_path / 'fresh-placement-indexes.db'}")
+    app_db.Base.metadata.create_all(fresh_engine)
+    try:
+        indexes = {index["name"] for index in inspect(fresh_engine).get_indexes("placements")}
+        assert {"ix_placements_brand_id", "ix_placements_operator_id"} <= indexes
+    finally:
+        fresh_engine.dispose()
+
+
+def test_placement_lookup_indexes_migration_adds_missing_indexes(tmp_path):
+    from unittest.mock import patch
+
+    legacy_engine = create_engine(f"sqlite:///{tmp_path / 'legacy-placement-indexes.db'}")
+    app_db.Base.metadata.create_all(legacy_engine)
+    try:
+        with patch.object(app_db, "engine", legacy_engine):
+            app_db.run_migrations()
+        with legacy_engine.begin() as conn:
+            conn.execute(text("DROP INDEX IF EXISTS ix_placements_brand_id"))
+            conn.execute(text("DROP INDEX IF EXISTS ix_placements_operator_id"))
+            conn.execute(
+                text("DELETE FROM schema_migrations WHERE name = '0005_placement_lookup_indexes'")
+            )
+        with patch.object(app_db, "engine", legacy_engine):
+            app_db.run_migrations()
+            app_db.run_migrations()
+        with legacy_engine.connect() as conn:
+            applied = set(conn.execute(text("SELECT name FROM schema_migrations")).scalars())
+        indexes = {index["name"] for index in inspect(legacy_engine).get_indexes("placements")}
+        assert {"ix_placements_brand_id", "ix_placements_operator_id"} <= indexes
+        assert "0005_placement_lookup_indexes" in applied
+    finally:
+        legacy_engine.dispose()
 
 
 def test_chair_type_slug_unique_index_is_created_on_fresh_schema(tmp_path):
@@ -4189,14 +4259,21 @@ def test_photo_serving_enforces_approval_and_internal_access():
             assert served.content == b"photo-bytes"
             assert served.headers["x-content-type-options"] == "nosniff"
             assert served.headers["cache-control"] == "private, max-age=86400"
-            assert public.get(f"/photos/{photo_ids['internal']}").status_code == 403
+            denied = public.get(f"/photos/{photo_ids['internal']}")
+            assert denied.status_code == 403
+            assert denied.headers["cache-control"] == "no-store, private"
             assert public.get(f"/photos/{photo_ids['pending']}").status_code == 403
             assert public.get(f"/photos/{photo_ids['traversal']}").status_code == 404
             assert public.get("/photos/tidak-ada").status_code == 404
 
         with TestClient(app) as staff:
             login(staff, "petugas@example.com", "Petugas123!")
-            assert staff.get(f"/photos/{photo_ids['internal']}").status_code == 200
+            internal_served = staff.get(f"/photos/{photo_ids['internal']}")
+            assert internal_served.status_code == 200
+            assert internal_served.headers["cache-control"] == "no-store, private"
+            pending_served = staff.get(f"/photos/{photo_ids['pending']}")
+            assert pending_served.status_code == 200
+            assert pending_served.headers["cache-control"] == "no-store, private"
 
         with TestClient(app) as regular:
             login(regular, "user@example.com", "User123!")

@@ -222,6 +222,10 @@ SCHEMA_MIGRATIONS = {
     ),
     "0003_photos_storage_name_check": (_ensure_photo_storage_name_constraint,),
     "0004_chair_type_slug_unique": (_ensure_chair_type_slug_unique,),
+    "0005_placement_lookup_indexes": (
+        "CREATE INDEX IF NOT EXISTS ix_placements_brand_id ON placements (brand_id)",
+        "CREATE INDEX IF NOT EXISTS ix_placements_operator_id ON placements (operator_id)",
+    ),
 }
 
 

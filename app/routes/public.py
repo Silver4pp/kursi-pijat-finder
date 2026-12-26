@@ -259,11 +259,12 @@ def serve_photo(photo_id: str, request: Request, db: Session = Depends(get_db)):
     path = upload_path(photo.storage_name)
     if not path.exists():
         raise HTTPException(404, "Berkas foto tidak ditemukan")
+    cache_control = "private, max-age=86400" if public_ok else "no-store, private"
     return FileResponse(
         path,
         headers={
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, max-age=86400",
+            "Cache-Control": cache_control,
         },
     )
 
