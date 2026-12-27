@@ -7168,6 +7168,111 @@ def test_spot_update_rejects_invalid_access_groups_dates_method_and_confidence()
         assert after == before
 
 
+def test_internal_proposals_reject_future_checked_and_source_dates():
+    future = (date.today() + timedelta(days=1)).isoformat()
+    with SessionLocal() as db:
+        venue_id = db.scalar(
+            select(models.Venue.id).where(models.Venue.slug == "mall-demo-selatan")
+        )
+        spot_id = db.scalar(select(models.Spot.id).where(models.Spot.slug == "area-tunggu-utara"))
+        kinds = ("create_location", "spot_update")
+        before = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(models.ChangeRequest.kind.in_(kinds))
+            ).all()
+        )
+    new_proposal_base = {
+        "existing_venue_id": venue_id,
+        "spot_name": "Titik uji tanggal masa depan",
+        "floor": "1",
+        "zone_landmark": "Dekat uji tanggal",
+        "existence_status": "ada",
+    }
+    cases = [
+        (
+            "/internal/usulan-baru",
+            new_proposal_base,
+            {"checked_date": future},
+            "Tanggal pemeriksaan tidak boleh berada di masa depan",
+        ),
+        (
+            "/internal/usulan-baru",
+            new_proposal_base,
+            {"source_published_date": future},
+            "Tanggal terbit sumber tidak boleh berada di masa depan",
+        ),
+        (
+            f"/internal/titik/{spot_id}/usulkan",
+            {"existence_status": "ada"},
+            {"checked_date": future},
+            "Tanggal pemeriksaan tidak boleh berada di masa depan",
+        ),
+    ]
+    with TestClient(app) as petugas:
+        login(petugas, "petugas@example.com", "Petugas123!")
+        token = csrf(petugas)
+        for path, base, extra, message in cases:
+            response = petugas.post(path, data={"csrf_token": token, **base, **extra})
+            assert response.status_code == 400, extra
+            assert message in response.text, extra
+    with SessionLocal() as db:
+        after = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(models.ChangeRequest.kind.in_(kinds))
+            ).all()
+        )
+        assert after == before
+
+
+def test_new_proposal_only_lists_and_accepts_published_existing_venues():
+    with SessionLocal() as db:
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        venue_id = venue.id
+        before = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(
+                    models.ChangeRequest.kind == "create_location"
+                )
+            ).all()
+        )
+    try:
+        with SessionLocal() as db:
+            db.get(models.Venue, venue_id).is_published = False
+            db.commit()
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            page = petugas.get("/internal/usulan-baru")
+            assert page.status_code == 200
+            assert f'<option value="{venue_id}">' not in page.text
+            response = petugas.post(
+                "/internal/usulan-baru",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "existing_venue_id": venue_id,
+                    "venue_name": "",
+                    "spot_name": "Titik venue tersembunyi",
+                    "floor": "1",
+                    "zone_landmark": "Dekat uji",
+                    "existence_status": "ada",
+                },
+            )
+            assert response.status_code == 400
+            assert "Venue lama yang dipilih tidak ditemukan" in response.text
+    finally:
+        with SessionLocal() as db:
+            db.get(models.Venue, venue_id).is_published = True
+            db.commit()
+    with SessionLocal() as db:
+        after = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(
+                    models.ChangeRequest.kind == "create_location"
+                )
+            ).all()
+        )
+        assert after == before
+
+
 def test_rating_correction_rejects_version_approved_during_request(monkeypatch):
     from app.routes import ratings as ratings_routes
 

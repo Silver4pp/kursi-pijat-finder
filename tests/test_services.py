@@ -425,6 +425,182 @@ def test_payload_validators_reject_malformed_sections(validator, payload):
         validator(payload)
 
 
+@pytest.mark.parametrize(
+    ("validator", "payload", "message"),
+    [
+        (
+            services.validate_create_location_payload,
+            {"venue": {"category": "kategori_asing"}},
+            "Kategori venue tidak dikenali",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"spot": {"existence_status": "mungkin"}},
+            "Status keberadaan tidak dikenali",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"placement": {"cost_type": "bonus"}},
+            "Jenis biaya tidak dikenali",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"placement": {"tariff_type": "jam"}},
+            "Tipe tarif tidak dikenali",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"placement": {"payment_methods": ["qris", "kode_asing"]}},
+            "Metode pembayaran tidak dikenali",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"placement": {"payment_methods": "qris"}},
+            "Format metode pembayaran tidak valid",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"verification": {"check_method": "ngawur"}},
+            "Metode pemeriksaan tidak dikenali",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"verification": {"confidence": "ngawur"}},
+            "Tingkat keyakinan tidak dikenali",
+        ),
+        (
+            services.validate_spot_update_payload,
+            {"changes": {"existence_status": "mungkin"}},
+            "Status keberadaan tidak dikenali",
+        ),
+        (
+            services.validate_spot_update_payload,
+            {"check_method": "ngawur"},
+            "Metode pemeriksaan tidak dikenali",
+        ),
+        (
+            services.validate_spot_update_payload,
+            {"confidence": "ngawur"},
+            "Tingkat keyakinan tidak dikenali",
+        ),
+        (
+            services.validate_placement_change_payload,
+            {"action": "replace", "replacement": {"cost_type": "bonus"}},
+            "Jenis biaya tidak dikenali",
+        ),
+        (
+            services.validate_placement_change_payload,
+            {"action": "replace", "replacement": {"tariff_type": "jam"}},
+            "Tipe tarif tidak dikenali",
+        ),
+        (
+            services.validate_placement_change_payload,
+            {"action": "replace", "replacement": {"payment_methods": ["kode_asing"]}},
+            "Metode pembayaran tidak dikenali",
+        ),
+        (
+            services.validate_placement_change_payload,
+            {"action": "replace", "replacement": {"payment_methods": "qris"}},
+            "Format metode pembayaran tidak valid",
+        ),
+    ],
+)
+def test_payload_validators_reject_unknown_enums(validator, payload, message):
+    with pytest.raises(ValueError, match=message):
+        validator(payload)
+
+
+def test_payload_validators_reject_invalid_and_future_dates():
+    future = (date.today() + timedelta(days=1)).isoformat()
+    date_cases = [
+        (
+            services.validate_create_location_payload,
+            {"verification": {"checked_date": "bukan-tanggal"}},
+            "Tanggal pemeriksaan tidak valid",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"verification": {"source_published_date": "bukan-tanggal"}},
+            "Tanggal terbit sumber tidak valid",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"verification": {"checked_date": future}},
+            "Tanggal pemeriksaan tidak boleh berada di masa depan",
+        ),
+        (
+            services.validate_create_location_payload,
+            {"verification": {"source_published_date": future}},
+            "Tanggal terbit sumber tidak boleh berada di masa depan",
+        ),
+        (
+            services.validate_spot_update_payload,
+            {"checked_date": "bukan-tanggal"},
+            "Tanggal pemeriksaan tidak valid",
+        ),
+        (
+            services.validate_spot_update_payload,
+            {"checked_date": future},
+            "Tanggal pemeriksaan tidak boleh berada di masa depan",
+        ),
+        (
+            services.validate_placement_change_payload,
+            {"action": "close", "effective_to": "bukan-tanggal"},
+            "Tanggal berakhir tidak valid",
+        ),
+    ]
+    for validator, payload, message in date_cases:
+        with pytest.raises(ValueError, match=message):
+            validator(payload)
+
+
+def test_apply_proposal_rejects_invalid_stored_enum():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        spot = _published_spot(db)
+        change = SimpleNamespace(
+            payload_json=json.dumps({"changes": {"existence_status": "mungkin"}}),
+            target_spot=spot,
+            base_version=None,
+            id="req-enum",
+            submitter_id=admin.id,
+        )
+        with pytest.raises(ValueError, match="Status keberadaan tidak dikenali"):
+            services.apply_spot_update(db, change, admin, "lapangan")
+        db.rollback()
+
+
+def test_apply_create_location_rejects_unpublished_existing_venue():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        venue = db.scalar(select(models.Venue).where(models.Venue.slug == "mall-demo-selatan"))
+        venue.is_published = False
+        db.flush()
+        payload = {
+            "venue": {"existing_venue_id": venue.id},
+            "spot": {
+                "name": "Titik Venue Tersembunyi",
+                "floor": "1",
+                "zone_landmark": "Dekat pintu",
+                "existence_status": "ada",
+                "access_groups": ["umum"],
+            },
+            "placement": {},
+            "verification": {"checked_date": "2026-11-01"},
+        }
+        change = models.ChangeRequest(
+            submitter_id=admin.id,
+            kind="create_location",
+            payload_json=json.dumps(payload),
+            status="submitted",
+        )
+        db.add(change)
+        db.flush()
+        with pytest.raises(ValueError, match="Venue lama yang dipilih sudah tidak dipublikasikan"):
+            services.apply_create_location(db, change, admin)
+        db.rollback()
+
+
 def test_validate_text_fields_rejects_non_mapping():
     with pytest.raises(ValueError, match="Format data usulan tidak valid"):
         services.validate_text_fields(["bukan"], "venue")
