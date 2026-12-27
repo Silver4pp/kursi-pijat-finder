@@ -140,6 +140,10 @@ async def security_headers(request, call_next):
         "style-src 'self'; script-src 'self'; connect-src 'self'; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     )
+    if config.IS_PRODUCTION:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
     if request.url.path.startswith(NO_STORE_PREFIXES):
         response.headers.setdefault("Cache-Control", "no-store, private")
     return response

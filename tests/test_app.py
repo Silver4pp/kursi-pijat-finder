@@ -1009,6 +1009,17 @@ def test_health_and_robots():
         robots = client.get("/robots.txt")
         assert robots.status_code == 200
         assert "Disallow: /admin" in robots.text
+        assert "Disallow: /akun" in robots.text
+        assert "Disallow: /photos" in robots.text
+
+
+def test_security_headers_include_hsts_only_in_production(monkeypatch):
+    with TestClient(app) as client:
+        assert "strict-transport-security" not in client.get("/").headers
+
+        monkeypatch.setattr(config, "IS_PRODUCTION", True)
+        headers = client.get("/").headers
+        assert headers["strict-transport-security"] == "max-age=31536000; includeSubDomains"
 
 
 def test_login_rate_limit_blocks_repeated_attempts(monkeypatch):
@@ -4104,7 +4115,7 @@ def test_runtime_config_blocks_insecure_production(monkeypatch):
 
     monkeypatch.setattr(config, "COOKIE_SECURE", True)
     monkeypatch.setattr(config, "ALLOW_DEMO_ACCOUNTS", False)
-    monkeypatch.setattr(config, "FLASH_SECRET", "shared-secret")
+    monkeypatch.setattr(config, "FLASH_SECRET", "test-flash-secret-0123456789abcdef")
     monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/app")
     assert config.validate_runtime_config() == []
 

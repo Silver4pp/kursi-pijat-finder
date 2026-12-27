@@ -65,6 +65,7 @@ PORT = _env_int("PORT", 8001)
 
 _VALID_SAMESITE = {"lax", "strict", "none"}
 _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+FLASH_SECRET_MIN_LENGTH = 32
 _NUMERIC_ENV_NAMES = (
     "SESSION_COOKIE_DAYS",
     "RATE_LIMIT_LOGIN",
@@ -135,6 +136,11 @@ def validate_runtime_config(database_url: str | None = None) -> list[str]:
             problems.append(
                 "FLASH_SECRET must be set in production: flash cookies would otherwise be "
                 "signed with a per-process key other workers cannot verify."
+            )
+        elif len(FLASH_SECRET) < FLASH_SECRET_MIN_LENGTH:
+            problems.append(
+                f"FLASH_SECRET must be at least {FLASH_SECRET_MIN_LENGTH} characters in "
+                "production so the flash cookie signature cannot be guessed."
             )
         if ALLOW_DEMO_ACCOUNTS:
             problems.append(

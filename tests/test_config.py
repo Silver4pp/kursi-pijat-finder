@@ -85,7 +85,7 @@ def test_runtime_config_rejects_rate_limit_disabled_in_production(monkeypatch):
     monkeypatch.setattr(config, "COOKIE_SECURE", True)
     monkeypatch.setattr(config, "ALLOW_DEMO_ACCOUNTS", False)
     monkeypatch.setattr(config, "RATE_LIMIT_ENABLED", False)
-    monkeypatch.setattr(config, "FLASH_SECRET", "shared-secret")
+    monkeypatch.setattr(config, "FLASH_SECRET", "test-flash-secret-0123456789abcdef")
     monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/app")
 
     problems = config.validate_runtime_config()
@@ -104,5 +104,19 @@ def test_runtime_config_requires_flash_secret_in_production(monkeypatch):
 
     assert any("FLASH_SECRET" in problem for problem in problems)
 
-    monkeypatch.setattr(config, "FLASH_SECRET", "shared-secret")
+    monkeypatch.setattr(config, "FLASH_SECRET", "test-flash-secret-0123456789abcdef")
+    assert config.validate_runtime_config() == []
+
+
+def test_runtime_config_rejects_short_flash_secret_in_production(monkeypatch):
+    monkeypatch.setattr(config, "IS_PRODUCTION", True)
+    monkeypatch.setattr(config, "COOKIE_SECURE", True)
+    monkeypatch.setattr(config, "ALLOW_DEMO_ACCOUNTS", False)
+    monkeypatch.setattr(config, "FLASH_SECRET", "short-secret")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://example.invalid/app")
+
+    problems = config.validate_runtime_config()
+    assert any("FLASH_SECRET" in problem and "32" in problem for problem in problems)
+
+    monkeypatch.setattr(config, "FLASH_SECRET", "test-flash-secret-0123456789abcdef")
     assert config.validate_runtime_config() == []

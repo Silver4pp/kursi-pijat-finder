@@ -25,6 +25,7 @@ def health(db: Session = Depends(get_db)):
 def robots_txt():
     return PlainTextResponse(
         "User-agent: *\nDisallow: /internal\nDisallow: /admin\nDisallow: /nilai\n"
+        "Disallow: /akun\nDisallow: /photos\n"
     )
 
 

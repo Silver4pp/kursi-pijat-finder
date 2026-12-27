@@ -38,9 +38,12 @@ jobs:
       - name: Audit dependencies
         # --strict fails the build on any advisory, including ones pip-audit cannot
         # map to a fixed version. pip-audit itself is pinned in requirements-dev.txt.
+        # CVE-2026-137940 (Pillow ImageMath, no fixed release yet): the app never
+        # calls ImageMath and rejects TIFF uploads. Remove this ignore once a fixed
+        # Pillow release is available and Dependabot bumps the lock files.
         run: |
-          python -m pip_audit -r requirements.txt --strict
-          python -m pip_audit -r requirements-dev.txt --strict
+          python -m pip_audit -r requirements.txt --strict --ignore-vuln CVE-2026-137940
+          python -m pip_audit -r requirements-dev.txt --strict --ignore-vuln CVE-2026-137940
 
       - name: Lint
         run: python -m ruff check app tests
