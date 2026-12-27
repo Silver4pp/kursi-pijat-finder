@@ -729,6 +729,8 @@ def apply_spot_update(
     spot = change_request.target_spot
     if spot is None:
         raise ValueError("Target titik tidak ditemukan")
+    if not spot.is_published or not spot.venue.is_published:
+        raise ValueError("Titik target sudah tidak dipublikasikan")
     expected_version = change_request.base_version
     if expected_version:
         if spot.version != expected_version:
@@ -847,6 +849,12 @@ def apply_placement_change(db: Session, change_request: models.ChangeRequest, ad
         raise ValueError("Penempatan tidak ditemukan")
     if change_request.target_spot_id and placement.spot_id != change_request.target_spot_id:
         raise ValueError("Penempatan tidak sesuai dengan titik target")
+    if (
+        not placement.is_published
+        or not placement.spot.is_published
+        or not placement.spot.venue.is_published
+    ):
+        raise ValueError("Penempatan target sudah tidak dipublikasikan")
     action = payload.get("action")
     if action not in {"close", "replace"}:
         raise ValueError("Jenis perubahan penempatan tidak dikenali")

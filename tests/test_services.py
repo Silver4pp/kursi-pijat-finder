@@ -701,6 +701,48 @@ def test_apply_placement_change_rejects_invalid_payloads():
         db.rollback()
 
 
+def test_apply_proposal_rejects_unpublished_target():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        spot = _published_spot(db)
+        spot.is_published = False
+        db.flush()
+        change = SimpleNamespace(
+            payload_json=json.dumps({"changes": {}}),
+            target_spot=spot,
+            base_version=None,
+            id="req-titik-unpublished",
+            submitter_id=admin.id,
+        )
+        with pytest.raises(ValueError, match="tidak dipublikasikan"):
+            services.apply_spot_update(db, change, admin, "lapangan")
+        db.rollback()
+
+    with SessionLocal() as db:
+        admin = _admin(db)
+        placement = db.scalar(
+            select(models.Placement)
+            .where(models.Placement.effective_to.is_(None), models.Placement.is_published.is_(True))
+            .limit(1)
+        )
+        placement.is_published = False
+        db.flush()
+        request = SimpleNamespace(
+            payload_json=json.dumps(
+                {
+                    "placement_id": placement.id,
+                    "action": "close",
+                    "effective_to": "2026-12-31",
+                }
+            ),
+            target_spot_id=placement.spot_id,
+            id="req-penempatan-unpublished",
+        )
+        with pytest.raises(ValueError, match="tidak dipublikasikan"):
+            services.apply_placement_change(db, request, admin)
+        db.rollback()
+
+
 def test_placement_effective_dates_govern_activity_and_public_queries():
     today = date.today()
     with SessionLocal() as db:

@@ -91,6 +91,14 @@ def _validate_payload(validator, payload: dict) -> None:
         raise HTTPException(400, str(exc)) from exc
 
 
+def _is_published_spot(spot: models.Spot) -> bool:
+    return bool(spot and spot.is_published and spot.venue and spot.venue.is_published)
+
+
+def _is_published_placement(placement: models.Placement) -> bool:
+    return bool(placement and placement.is_published and _is_published_spot(placement.spot))
+
+
 @router.get("/internal")
 def internal_dashboard(request: Request, db: Session = Depends(get_db)):
     user, response = require_user(request, db, roles={"data_entry", "admin"})
@@ -123,7 +131,15 @@ def internal_dashboard(request: Request, db: Session = Depends(get_db)):
         ).all()
     )
     spot_total = (
-        db.scalar(select(func.count(models.Spot.id)).where(models.Spot.is_published.is_(True))) or 0
+        db.scalar(
+            select(func.count(models.Spot.id))
+            .join(models.Spot.venue)
+            .where(
+                models.Spot.is_published.is_(True),
+                models.Venue.is_published.is_(True),
+            )
+        )
+        or 0
     )
     spot_offset, spot_pager = page_window(
         spot_total, request.query_params.get("spot_page"), INTERNAL_SPOT_PAGE_SIZE
@@ -132,7 +148,10 @@ def internal_dashboard(request: Request, db: Session = Depends(get_db)):
         db.scalars(
             select(models.Spot)
             .join(models.Spot.venue)
-            .where(models.Spot.is_published.is_(True))
+            .where(
+                models.Spot.is_published.is_(True),
+                models.Venue.is_published.is_(True),
+            )
             .options(
                 selectinload(models.Spot.venue),
                 selectinload(models.Spot.placements).selectinload(models.Placement.brand),
@@ -363,7 +382,7 @@ def propose_spot_update(spot_id: str, request: Request, db: Session = Depends(ge
         .unique()
         .scalar_one_or_none()
     )
-    if not spot:
+    if not _is_published_spot(spot):
         raise HTTPException(404, "Titik tidak ditemukan")
     return render(
         request,
@@ -383,7 +402,7 @@ async def create_spot_update(spot_id: str, request: Request, db: Session = Depen
     if response:
         return response
     spot = db.get(models.Spot, spot_id)
-    if not spot:
+    if not _is_published_spot(spot):
         raise HTTPException(404, "Titik tidak ditemukan")
     form = await request.form()
     check_csrf(request, str(form.get("csrf_token") or ""))
@@ -452,7 +471,7 @@ def propose_placement_change(placement_id: str, request: Request, db: Session = 
             joinedload(models.Placement.spot).joinedload(models.Spot.venue),
         )
     )
-    if not placement or not placement.is_active:
+    if not placement or not placement.is_active or not _is_published_placement(placement):
         raise HTTPException(404, "Penempatan aktif tidak ditemukan")
     return render(
         request,
@@ -480,6 +499,8 @@ async def create_placement_change(
         return response
     placement = db.get(models.Placement, placement_id)
     if not placement:
+        raise HTTPException(404, "Penempatan tidak ditemukan")
+    if not _is_published_placement(placement):
         raise HTTPException(404, "Penempatan tidak ditemukan")
     form = await request.form()
     check_csrf(request, str(form.get("csrf_token") or ""))

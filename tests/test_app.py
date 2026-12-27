@@ -4527,6 +4527,107 @@ def _delete_test_spot(spot_id: str):
         db.commit()
 
 
+def test_internal_proposals_only_allow_published_spots_and_placements():
+    info = _create_spot_with_placement("usulan-terbit")
+    spot_url = f"/internal/titik/{info['spot_id']}/usulkan"
+    placement_url = f"/internal/penempatan/{info['placement_id']}/usulkan"
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            token = csrf(petugas)
+            assert petugas.get(spot_url).status_code == 200
+            assert petugas.get(placement_url).status_code == 200
+
+            with SessionLocal() as db:
+                db.get(models.Placement, info["placement_id"]).is_published = False
+                db.commit()
+            page = petugas.get("/internal")
+            assert placement_url not in page.text
+            assert petugas.get(placement_url).status_code == 404
+            assert (
+                petugas.post(
+                    placement_url,
+                    data={
+                        "csrf_token": token,
+                        "action": "close",
+                        "effective_to": "2026-12-31",
+                    },
+                ).status_code
+                == 404
+            )
+
+            with SessionLocal() as db:
+                db.get(models.Placement, info["placement_id"]).is_published = True
+                db.get(models.Spot, info["spot_id"]).is_published = False
+                db.commit()
+            page = petugas.get("/internal")
+            assert info["spot_name"] not in page.text
+            assert petugas.get(spot_url).status_code == 404
+            assert (
+                petugas.post(
+                    spot_url,
+                    data={
+                        "csrf_token": token,
+                        "floor": "3",
+                        "zone_landmark": "Patokan",
+                        "existence_status": "ada",
+                    },
+                ).status_code
+                == 404
+            )
+            assert petugas.get(placement_url).status_code == 404
+            assert (
+                petugas.post(
+                    placement_url,
+                    data={
+                        "csrf_token": token,
+                        "action": "close",
+                        "effective_to": "2026-12-31",
+                    },
+                ).status_code
+                == 404
+            )
+
+            with SessionLocal() as db:
+                spot = db.get(models.Spot, info["spot_id"])
+                spot.is_published = True
+                spot.venue.is_published = False
+                db.commit()
+            page = petugas.get("/internal")
+            assert info["spot_name"] not in page.text
+            assert petugas.get(spot_url).status_code == 404
+            assert (
+                petugas.post(
+                    spot_url,
+                    data={
+                        "csrf_token": token,
+                        "floor": "3",
+                        "zone_landmark": "Patokan",
+                        "existence_status": "ada",
+                    },
+                ).status_code
+                == 404
+            )
+            assert petugas.get(placement_url).status_code == 404
+            assert (
+                petugas.post(
+                    placement_url,
+                    data={
+                        "csrf_token": token,
+                        "action": "close",
+                        "effective_to": "2026-12-31",
+                    },
+                ).status_code
+                == 404
+            )
+    finally:
+        with SessionLocal() as db:
+            venue = db.get(models.Venue, info["venue_id"])
+            venue.is_published = True
+            db.commit()
+        _delete_test_spot(info["spot_id"])
+
+
 def test_internal_dashboard_links_active_placements_to_change_form():
     info = _create_spot_with_placement("dashboard-internal")
     try:
@@ -4609,7 +4710,10 @@ def test_internal_dashboard_paginates_requests_and_spots(monkeypatch):
             db.scalars(
                 select(models.Spot.name)
                 .join(models.Spot.venue)
-                .where(models.Spot.is_published.is_(True))
+                .where(
+                    models.Spot.is_published.is_(True),
+                    models.Venue.is_published.is_(True),
+                )
                 .order_by(
                     models.Venue.name,
                     models.Spot.floor,
