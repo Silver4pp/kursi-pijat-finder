@@ -32,8 +32,6 @@ logger = logging.getLogger("kpf")
 
 INTERNAL_REQUEST_PAGE_SIZE = 10
 INTERNAL_SPOT_PAGE_SIZE = 12
-TARIFF_TYPES = {"paket_tetap", "pilihan_durasi", "per_menit", "lainnya"}
-CONFIDENCE_LEVELS = {"kuat", "sedang", "lemah"}
 
 
 def _validate_numeric_fields(clean) -> None:
@@ -63,22 +61,22 @@ def _validate_access_groups(db: Session, codes: list[str]) -> list[str]:
 
 def _validate_checked_date(value: str) -> None:
     try:
-        services.parse_date(value)
+        services.validate_date_not_future(value, "Tanggal pemeriksaan")
     except ValueError as exc:
-        raise HTTPException(400, "Tanggal pemeriksaan tidak valid") from exc
+        raise HTTPException(400, str(exc)) from exc
 
 
 def _validate_verification_codes(check_method: str, confidence: str) -> None:
     if check_method not in services.METHOD_LABELS:
         raise HTTPException(400, "Metode pemeriksaan tidak dikenali")
-    if confidence not in CONFIDENCE_LEVELS:
+    if confidence not in services.CONFIDENCE_LEVELS:
         raise HTTPException(400, "Tingkat keyakinan tidak dikenali")
 
 
 def _validate_placement_codes(cost_type: str, tariff_type: str, payment_methods: list[str]):
     if cost_type not in services.COST_LABELS:
         raise HTTPException(400, "Jenis biaya tidak dikenali")
-    if tariff_type and tariff_type not in TARIFF_TYPES:
+    if tariff_type and tariff_type not in services.TARIFF_TYPES:
         raise HTTPException(400, "Tipe tarif tidak dikenali")
     if any(code not in services.PAYMENT_LABELS for code in payment_methods):
         raise HTTPException(400, "Metode pembayaran tidak dikenali")
@@ -195,7 +193,13 @@ def new_proposal(request: Request, db: Session = Depends(get_db)):
         request,
         "proposal_new.html",
         {
-            "venues": list(db.scalars(select(models.Venue).order_by(models.Venue.name)).all()),
+            "venues": list(
+                db.scalars(
+                    select(models.Venue)
+                    .where(models.Venue.is_published.is_(True))
+                    .order_by(models.Venue.name)
+                ).all()
+            ),
             "brands": list(db.scalars(select(models.Brand).order_by(models.Brand.name)).all()),
             "chair_types": list(
                 db.scalars(select(models.ChairType).order_by(models.ChairType.name)).all()
@@ -227,8 +231,10 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
     def clean(key):
         return str(form.get(key) or "").strip()
 
-    if existing_venue_id and not db.get(models.Venue, existing_venue_id):
-        raise HTTPException(400, "Venue lama yang dipilih tidak ditemukan")
+    if existing_venue_id:
+        selected_venue = db.get(models.Venue, existing_venue_id)
+        if not selected_venue or not selected_venue.is_published:
+            raise HTTPException(400, "Venue lama yang dipilih tidak ditemukan")
     if not existing_venue_id:
         if (
             not clean("address")
@@ -273,9 +279,9 @@ async def create_proposal(request: Request, db: Session = Depends(get_db)):
     source_published_date = clean("source_published_date")
     if source_published_date:
         try:
-            services.parse_date(source_published_date)
+            services.validate_date_not_future(source_published_date, "Tanggal terbit sumber")
         except ValueError as exc:
-            raise HTTPException(400, "Tanggal terbit sumber tidak valid") from exc
+            raise HTTPException(400, str(exc)) from exc
     check_method = clean("check_method") or "riset_online"
     confidence = clean("confidence") or "sedang"
     _validate_verification_codes(check_method, confidence)

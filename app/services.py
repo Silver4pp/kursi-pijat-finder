@@ -114,6 +114,21 @@ METHOD_LABELS = {
     "kunjungan": "kunjungan lapangan",
 }
 
+CATEGORY_LABELS = {
+    "mall": "Mall",
+    "stasiun": "Stasiun",
+    "bandara": "Bandara",
+    "rumah_sakit": "Rumah sakit",
+    "perkantoran": "Perkantoran",
+    "apartemen": "Apartemen",
+    "hotel": "Hotel",
+    "kebugaran": "Kebugaran",
+    "lainnya": "Lainnya",
+}
+
+EXISTENCE_STATUSES = {"ada", "tidak_ada"}
+TARIFF_TYPES = {"paket_tetap", "pilihan_durasi", "per_menit", "lainnya"}
+CONFIDENCE_LEVELS = {"kuat", "sedang", "lemah"}
 PHOTO_INTENDED_USES = {"bukti_internal", "bukti_internal_dan_publik", "publik"}
 
 
@@ -449,12 +464,67 @@ def _require_mapping(value, label: str) -> dict:
     return value
 
 
+def _validate_choice(value, allowed, message: str) -> None:
+    if value is None or value == "":
+        return
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(message)
+
+
+def validate_date_not_future(value, label: str) -> None:
+    if value is None or value == "":
+        return
+    try:
+        parsed = parse_date(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} tidak valid") from exc
+    if parsed > date.today():
+        raise ValueError(f"{label} tidak boleh berada di masa depan")
+
+
+def _validate_payment_methods(methods) -> None:
+    if methods is None:
+        return
+    if not isinstance(methods, (list, tuple)):
+        raise ValueError("Format metode pembayaran tidak valid")
+    for code in methods:
+        if not isinstance(code, str) or code not in PAYMENT_LABELS:
+            raise ValueError("Metode pembayaran tidak dikenali")
+
+
+def _validate_placement_codes(placement: dict) -> None:
+    _validate_choice(placement.get("cost_type"), COST_LABELS, "Jenis biaya tidak dikenali")
+    _validate_choice(placement.get("tariff_type"), TARIFF_TYPES, "Tipe tarif tidak dikenali")
+    _validate_payment_methods(placement.get("payment_methods"))
+
+
 def validate_create_location_payload(payload: dict) -> None:
     if not isinstance(payload, dict):
         raise ValueError("Format data usulan tidak valid")
-    for group in ("venue", "spot", "placement", "verification", "photo"):
-        validate_text_fields(_require_mapping(payload.get(group), group), group)
-    photo = payload.get("photo") or {}
+    mappings = {
+        group: _require_mapping(payload.get(group), group)
+        for group in ("venue", "spot", "placement", "verification", "photo")
+    }
+    for group, mapping in mappings.items():
+        validate_text_fields(mapping, group)
+    venue = mappings["venue"]
+    spot = mappings["spot"]
+    placement = mappings["placement"]
+    verification = mappings["verification"]
+    photo = mappings["photo"]
+    _validate_choice(venue.get("category"), CATEGORY_LABELS, "Kategori venue tidak dikenali")
+    _validate_choice(
+        spot.get("existence_status"), EXISTENCE_STATUSES, "Status keberadaan tidak dikenali"
+    )
+    _validate_placement_codes(placement)
+    _validate_choice(
+        verification.get("check_method"), METHOD_LABELS, "Metode pemeriksaan tidak dikenali"
+    )
+    _validate_choice(
+        verification.get("confidence"), CONFIDENCE_LEVELS, "Tingkat keyakinan tidak dikenali"
+    )
+    validate_date_not_future(verification.get("checked_date"), "Tanggal pemeriksaan")
+    validate_date_not_future(verification.get("source_published_date"), "Tanggal terbit sumber")
     intended_use = photo.get("intended_use") or "bukti_internal"
     if not isinstance(intended_use, str) or intended_use not in PHOTO_INTENDED_USES:
         raise ValueError("Tujuan foto tidak dikenali")
@@ -463,8 +533,19 @@ def validate_create_location_payload(payload: dict) -> None:
 def validate_spot_update_payload(payload: dict) -> None:
     if not isinstance(payload, dict):
         raise ValueError("Format data usulan tidak valid")
-    validate_text_fields(_require_mapping(payload.get("changes"), "changes"), "spot_changes")
+    changes = _require_mapping(payload.get("changes"), "changes")
+    validate_text_fields(changes, "spot_changes")
     validate_text_fields(payload, "verification")
+    _validate_choice(
+        changes.get("existence_status"), EXISTENCE_STATUSES, "Status keberadaan tidak dikenali"
+    )
+    _validate_choice(
+        payload.get("check_method"), METHOD_LABELS, "Metode pemeriksaan tidak dikenali"
+    )
+    _validate_choice(
+        payload.get("confidence"), CONFIDENCE_LEVELS, "Tingkat keyakinan tidak dikenali"
+    )
+    validate_date_not_future(payload.get("checked_date"), "Tanggal pemeriksaan")
 
 
 def validate_placement_change_payload(payload: dict) -> None:
@@ -477,8 +558,16 @@ def validate_placement_change_payload(payload: dict) -> None:
     replacement = payload.get("replacement")
     if replacement is not None and not isinstance(replacement, dict):
         raise ValueError("Format data usulan tidak valid: replacement")
+    effective_to = payload.get("effective_to")
+    if effective_to is not None:
+        try:
+            parse_date(effective_to)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Tanggal berakhir tidak valid") from exc
     if action == "replace":
-        validate_text_fields(replacement or {}, "placement")
+        replacement = replacement or {}
+        validate_text_fields(replacement, "placement")
+        _validate_placement_codes(replacement)
 
 
 def _resolve_access_groups(db: Session, codes) -> list[models.AccessGroup]:
@@ -622,6 +711,8 @@ def apply_create_location(db: Session, change_request: models.ChangeRequest, adm
         venue = db.get(models.Venue, venue_data["existing_venue_id"])
         if venue is None:
             raise ValueError("Venue lama yang dipilih tidak ditemukan")
+        if not venue.is_published:
+            raise ValueError("Venue lama yang dipilih sudah tidak dipublikasikan")
     if venue is None:
         missing_venue = [
             field

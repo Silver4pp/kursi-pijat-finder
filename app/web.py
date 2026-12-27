@@ -31,17 +31,7 @@ ANON_COOKIE = "kpf_anon"
 FLASH_COOKIE = "kpf_flash"
 
 CITIES = ["Jakarta Pusat", "Jakarta Selatan", "Jakarta Barat", "Jakarta Timur", "Jakarta Utara"]
-CATEGORIES = {
-    "mall": "Mall",
-    "stasiun": "Stasiun",
-    "bandara": "Bandara",
-    "rumah_sakit": "Rumah sakit",
-    "perkantoran": "Perkantoran",
-    "apartemen": "Apartemen",
-    "hotel": "Hotel",
-    "kebugaran": "Kebugaran",
-    "lainnya": "Lainnya",
-}
+CATEGORIES = services.CATEGORY_LABELS
 CHANGE_KIND_LABELS = {
     "create_location": "Lokasi baru",
     "spot_update": "Perubahan titik",
@@ -54,7 +44,7 @@ REQUEST_STATUS_LABELS = {
     "rejected": "Ditolak",
     "approved": "Disetujui",
 }
-EXISTENCE_STATUSES = {"ada", "tidak_ada"}
+EXISTENCE_STATUSES = services.EXISTENCE_STATUSES
 
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 MAX_PHOTO_EDGE = 2560
