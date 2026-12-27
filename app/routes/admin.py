@@ -461,6 +461,11 @@ def admin_export_spots_csv(request: Request, db: Session = Depends(get_db)):
                 selectinload(models.Spot.placements).selectinload(models.Placement.operator),
                 selectinload(models.Spot.access_groups),
             )
+            .where(
+                models.Spot.is_published.is_(True),
+                models.Venue.is_published.is_(True),
+                models.Spot.existence_status == "ada",
+            )
             .order_by(models.Venue.name, models.Spot.floor, models.Spot.name)
         )
         .unique()

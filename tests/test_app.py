@@ -3021,6 +3021,68 @@ def test_admin_csv_export():
         assert len(body.strip().splitlines()) > 1
 
 
+def test_admin_csv_export_only_includes_published_available_spots():
+    info = _create_spot_with_placement("csv-terbit")
+    hidden_spot = _create_spot_with_placement("csv-spot-draf")
+    missing = _create_spot_with_placement("csv-tidak-ada")
+    hidden_venue_id = None
+    hidden_venue_name = "Venue Draf CSV Uji"
+    try:
+        with SessionLocal() as db:
+            db.get(models.Spot, hidden_spot["spot_id"]).is_published = False
+            db.get(models.Spot, missing["spot_id"]).existence_status = "tidak_ada"
+            venue = models.Venue(
+                name=hidden_venue_name,
+                slug="venue-draf-csv-uji",
+                category="mall",
+                address="Jl. Uji CSV",
+                admin_city="Jakarta Pusat",
+                latitude=-6.2,
+                longitude=106.8,
+                is_published=False,
+            )
+            db.add(venue)
+            db.flush()
+            hidden_venue_id = venue.id
+            spot = models.Spot(
+                venue_id=venue.id,
+                name="Titik Venue Draf CSV",
+                slug="titik-venue-draf-csv",
+                floor="1",
+                zone_landmark="x",
+                existence_status="ada",
+                is_published=True,
+            )
+            db.add(spot)
+            db.flush()
+            db.add(
+                models.Placement(
+                    spot_id=spot.id,
+                    is_published=True,
+                    effective_from=date(2026, 11, 1),
+                    cost_type="berbayar_per_sesi",
+                )
+            )
+            db.commit()
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            body = admin.get("/admin/export/spots.csv").content.decode("utf-8-sig")
+            assert info["spot_name"] in body
+            assert hidden_spot["spot_name"] not in body
+            assert missing["spot_name"] not in body
+            assert hidden_venue_name not in body
+    finally:
+        if hidden_venue_id:
+            with SessionLocal() as db:
+                venue = db.get(models.Venue, hidden_venue_id)
+                if venue is not None:
+                    db.delete(venue)
+                    db.commit()
+        for spot_id in (info["spot_id"], hidden_spot["spot_id"], missing["spot_id"]):
+            _delete_test_spot(spot_id)
+
+
 def test_suggest_api():
     with SessionLocal() as db:
         for number in range(11):
@@ -3807,7 +3869,7 @@ def test_csv_export_neutralises_formula_cells():
             admin_city="Jakarta Pusat",
             latitude=-6.2,
             longitude=106.8,
-            is_published=False,
+            is_published=True,
         )
         db.add(venue)
         db.flush()
