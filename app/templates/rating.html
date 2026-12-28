@@ -24,11 +24,11 @@
   <h2>Ringkasan per area badan</h2>
   <p class="section-intro">Rata-rata lokasi baru tampil setelah lima penilai terverifikasi. Area tanpa fitur tidak pernah dihitung sebagai nilai rendah.</p>
   <div class="rating-table" role="table" aria-label="Ringkasan rating per area badan">
-    <div class="rating-row rating-head" role="row"><span>Area</span><span>Hasil</span></div>
+    <div class="rating-row rating-head" role="row"><span role="columnheader">Area</span><span role="columnheader">Hasil</span></div>
     {% for row in summary %}
     <div class="rating-row {% if row.support_status == 'tidak_didukung' %}is-unsupported{% endif %}" role="row">
-      <strong>{{ row.area.label }}</strong>
-      <span class="rating-value">
+      <strong role="rowheader">{{ row.area.label }}</strong>
+      <span class="rating-value" role="cell">
       {% if row.support_status == 'tidak_didukung' %}
         <span>Tidak ada fitur. Area ini tidak dinilai.</span>
       {% elif row.support_status == 'belum_dikonfirmasi' %}

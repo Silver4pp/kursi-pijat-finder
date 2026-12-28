@@ -96,6 +96,20 @@
     });
   }
 
+  function restoreFocus() {
+    const fallback =
+      viewButtons.find((button) => button.getAttribute('aria-pressed') === 'true') ||
+      viewButtons[0] ||
+      null;
+    const targets = [lastFocusedElement, fallback];
+    lastFocusedElement = null;
+    for (const target of targets) {
+      if (!target || typeof target.focus !== 'function') continue;
+      target.focus({ preventScroll: true });
+      if (document.activeElement === target) return;
+    }
+  }
+
   function clearActiveVenue({ closePanel = true } = {}) {
     activeVenueId = null;
     venueButtons.forEach((button) => {
@@ -106,7 +120,7 @@
       marker.getElement()?.querySelector('.map-pin')?.classList.remove('is-active');
     });
     if (closePanel && panel) panel.hidden = true;
-    if (lastFocusedElement) lastFocusedElement.focus({ preventScroll: true });
+    restoreFocus();
   }
 
   function markActiveVenue(venueId) {

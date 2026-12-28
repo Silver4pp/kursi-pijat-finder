@@ -95,7 +95,11 @@
       const items = options();
       if (!items.length) return;
       activeIndex = (index + items.length) % items.length;
-      items.forEach((item, i) => item.classList.toggle('is-active', i === activeIndex));
+      items.forEach((item, i) => {
+        const isActive = i === activeIndex;
+        item.classList.toggle('is-active', isActive);
+        item.setAttribute('aria-selected', String(isActive));
+      });
       searchInput.setAttribute('aria-activedescendant', items[activeIndex].id);
       items[activeIndex].scrollIntoView({ block: 'nearest' });
     };
@@ -106,6 +110,7 @@
       a.className = 'suggest-item';
       a.id = `suggest-option-${suggestBox.childElementCount}`;
       a.setAttribute('role', 'option');
+      a.setAttribute('aria-selected', 'false');
       a.tabIndex = -1;
       const kindSpan = document.createElement('span');
       kindSpan.className = 'suggest-kind';
@@ -120,6 +125,10 @@
       window.clearTimeout(suggestTimer);
       activeIndex = -1;
       searchInput.removeAttribute('aria-activedescendant');
+      options().forEach((item) => {
+        item.classList.remove('is-active');
+        item.setAttribute('aria-selected', 'false');
+      });
       const term = searchInput.value.trim();
       if (term.length < 2) {
         closeSuggest();

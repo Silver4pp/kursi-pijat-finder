@@ -9,9 +9,11 @@ if __name__ == "__main__" and not __package__:
     __package__ = "app"
 
 from fastapi import FastAPI
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import config, models, services  # noqa: F401  (kept so `python app/main.py` warms up imports)
+from . import config, models, services, web  # noqa: F401  (kept so `python app/main.py` warms up imports)
 from .db import (
     REQUESTED_DATABASE_URL,
     Base,
@@ -154,6 +156,23 @@ app.include_router(ratings.router)
 app.include_router(auth.router)
 app.include_router(internal.router)
 app.include_router(admin.router)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def render_browser_404(request, exc: StarletteHTTPException):
+    """Give browser navigation a real page while API and asset 404s stay JSON."""
+    wants_html = (
+        exc.status_code == 404
+        and request.method == "GET"
+        and "text/html" in request.headers.get("accept", "")
+        and not request.url.path.startswith(
+            ("/api/", "/photos/", "/static/", "/health", "/robots.txt")
+        )
+    )
+    if not wants_html:
+        return await http_exception_handler(request, exc)
+    with SessionLocal() as db:
+        return web.render(request, "404.html", {}, db, status_code=404)
 
 
 if __name__ == "__main__":
