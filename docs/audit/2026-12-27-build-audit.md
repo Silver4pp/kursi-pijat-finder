@@ -196,7 +196,10 @@ Cache-busting diperbarui untuk `app.js` (`app/templates/base.html:91`) dan
 
 ## Gap dan tindak lanjut yang ditunda
 
-- `R-6`: foto `pending` untuk `data_entry` belum ditangani.
+- `R-6` telah ditutup pada 2026-12-29: `data_entry` dapat melampirkan foto
+  staged pada usulan perubahan titik existing, dengan pratinjau admin dan
+  publikasi foto saat usulan disetujui; lihat
+  `docs/tdd/pending-photo-for-existing-spot.tdd.md`.
 - `pip_audit` tanpa ignore masih exit 1 sampai Pillow merilis perbaikan
   CVE-2026-137940.
 - Tidak ada runner E2E Playwright di proyek; perilaku JS diverifikasi lewat test
