@@ -536,6 +536,8 @@ def validate_spot_update_payload(payload: dict) -> None:
     changes = _require_mapping(payload.get("changes"), "changes")
     validate_text_fields(changes, "spot_changes")
     validate_text_fields(payload, "verification")
+    photo = _require_mapping(payload.get("photo"), "photo")
+    validate_text_fields(photo, "photo")
     _validate_choice(
         changes.get("existence_status"), EXISTENCE_STATUSES, "Status keberadaan tidak dikenali"
     )
@@ -546,6 +548,9 @@ def validate_spot_update_payload(payload: dict) -> None:
         payload.get("confidence"), CONFIDENCE_LEVELS, "Tingkat keyakinan tidak dikenali"
     )
     validate_date_not_future(payload.get("checked_date"), "Tanggal pemeriksaan")
+    intended_use = photo.get("intended_use") or "bukti_internal"
+    if not isinstance(intended_use, str) or intended_use not in PHOTO_INTENDED_USES:
+        raise ValueError("Tujuan foto tidak dikenali")
 
 
 def validate_placement_change_payload(payload: dict) -> None:
@@ -888,6 +893,20 @@ def apply_spot_update(
             notes=payload.get("notes") or None,
         )
     )
+    if change_request.staged_photo_name:
+        photo_data = payload.get("photo") or {}
+        db.add(
+            models.Photo(
+                spot_id=spot.id,
+                storage_name=change_request.staged_photo_name,
+                original_name=photo_data.get("original_name"),
+                intended_use=photo_data.get("intended_use") or "bukti_internal",
+                caption=photo_data.get("caption") or None,
+                license_note=photo_data.get("license_note") or None,
+                status="approved",
+                uploaded_by_id=change_request.submitter_id,
+            )
+        )
     if change_kind == "lapangan":
         changed_fields = [key for key in changes if str(old.get(key)) != str(changes.get(key))]
         label_map = {

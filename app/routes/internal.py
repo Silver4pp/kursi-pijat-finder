@@ -427,6 +427,9 @@ async def create_spot_update(spot_id: str, request: Request, db: Session = Depen
     check_method = clean("check_method") or "riset_online"
     confidence = clean("confidence") or "sedang"
     _validate_verification_codes(check_method, confidence)
+    photo_intended_use = clean("photo_intended_use") or "bukti_internal"
+    if photo_intended_use not in services.PHOTO_INTENDED_USES:
+        raise HTTPException(400, "Tujuan foto tidak dikenali")
 
     payload = {
         "changes": {
@@ -446,18 +449,40 @@ async def create_spot_update(spot_id: str, request: Request, db: Session = Depen
         "source_type": clean("source_type"),
         "fields_supported": clean("fields_supported"),
         "notes": clean("notes"),
+        "photo": {
+            "intended_use": photo_intended_use,
+            "caption": clean("photo_caption"),
+            "license_note": clean("photo_license_note"),
+        },
     }
+    photo_upload = form.get("photo")
+    # form.get() returns starlette's UploadFile (the base of fastapi.UploadFile),
+    # so isinstance() must target that class to match.
+    has_photo = isinstance(photo_upload, UploadFile) and bool(photo_upload.filename)
+    if has_photo:
+        payload["photo"]["original_name"] = photo_upload.filename
     _validate_payload(services.validate_spot_update_payload, payload)
+    staged_name = save_staged_photo(photo_upload) if has_photo else None
     change_request = models.ChangeRequest(
         submitter_id=user.id,
         kind="spot_update",
         target_spot_id=spot.id,
         base_version=spot.version,
         payload_json=json.dumps(payload, ensure_ascii=False),
+        staged_photo_name=staged_name,
         status="submitted",
     )
-    db.add(change_request)
-    db.commit()
+    try:
+        db.add(change_request)
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        remove_staged_photo(staged_name)
+        logger.exception("Gagal menyimpan usulan perubahan titik")
+        return redirect_with_flash(
+            f"/internal/titik/{spot_id}/usulkan",
+            "Usulan gagal disimpan. Silakan coba lagi.",
+        )
     return redirect_with_flash(
         "/internal", "Usulan perubahan titik terkirim dan menunggu pemeriksaan admin."
     )

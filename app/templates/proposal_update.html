@@ -5,7 +5,7 @@
   <h1>Usulkan perubahan titik</h1>
   <p>{{ spot.venue.name }} · Lantai {{ spot.floor }} · {{ spot.name }}. Data publik tidak berubah sebelum admin menyetujui usulan ini.</p>
 </section>
-<form method="post" action="/internal/titik/{{ spot.id }}/usulkan" class="form-sheet narrow">
+<form method="post" action="/internal/titik/{{ spot.id }}/usulkan" enctype="multipart/form-data" class="form-sheet narrow">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="form-grid">
     <label><span>Lantai</span><input name="floor" value="{{ spot.floor }}" required maxlength="50"></label>
@@ -28,6 +28,15 @@
       <label class="wide"><span>URL sumber</span><input type="url" name="source_url" maxlength="600"></label>
       <label class="wide"><span>Bidang yang didukung</span><input name="fields_supported" maxlength="400"></label>
       <label class="wide"><span>Catatan</span><textarea name="notes" rows="3" maxlength="2000" placeholder="Jelaskan perubahan yang Anda temukan"></textarea></label>
+    </div>
+  </fieldset>
+
+  <fieldset><legend>Foto opsional</legend>
+    <div class="form-grid">
+      <label><span>Foto patokan</span><input type="file" name="photo" accept="image/*"></label>
+      <label><span>Tujuan foto</span><select name="photo_intended_use"><option value="bukti_internal">Bukti internal</option><option value="bukti_internal_dan_publik">Bukti internal dan publik</option><option value="publik">Publik</option></select></label>
+      <label class="wide"><span>Keterangan foto</span><input name="photo_caption" maxlength="300"></label>
+      <label class="wide"><span>Sumber dan lisensi foto</span><input name="photo_license_note" maxlength="400" placeholder="Foto sendiri, izin tertulis, dan keterangan lain"></label>
     </div>
   </fieldset>
   <button class="button primary" type="submit">Kirim usulan perubahan</button>

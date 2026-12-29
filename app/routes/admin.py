@@ -7,13 +7,14 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .. import models, services
 from ..db import get_db
+from ..uploads import upload_path
 from ..web import (
     CATEGORIES,
     CHANGE_KIND_LABELS,
@@ -201,6 +202,26 @@ def admin_change_detail(change_request_id: str, request: Request, db: Session = 
             "payload_valid": payload_valid,
         },
         db,
+    )
+
+
+@router.get("/admin/usulan/{change_request_id}/foto")
+def admin_change_photo(change_request_id: str, request: Request, db: Session = Depends(get_db)):
+    user, response = require_user(request, db, roles={"admin"})
+    if response:
+        return response
+    item = db.get(models.ChangeRequest, change_request_id)
+    if not item or not item.staged_photo_name:
+        raise HTTPException(404, "Foto usulan tidak ditemukan")
+    path = upload_path(item.staged_photo_name)
+    if not path.exists():
+        raise HTTPException(404, "Berkas foto usulan tidak ditemukan")
+    return FileResponse(
+        path,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store, private",
+        },
     )
 
 

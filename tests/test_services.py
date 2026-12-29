@@ -332,6 +332,49 @@ def test_apply_spot_update_records_field_public_change_events():
         db.rollback()
 
 
+def test_apply_spot_update_creates_approved_photo_from_staged_upload():
+    with SessionLocal() as db:
+        admin = _admin(db)
+        spot = _published_spot(db)
+        submitter = db.scalar(select(models.User).where(models.User.role == "data_entry"))
+        change = models.ChangeRequest(
+            submitter_id=submitter.id,
+            kind="spot_update",
+            target_spot_id=spot.id,
+            payload_json=json.dumps(
+                {
+                    "changes": {"access_notes": "Catatan dengan foto"},
+                    "photo": {
+                        "original_name": "patokan.png",
+                        "intended_use": "publik",
+                        "caption": "Foto patokan baru",
+                        "license_note": "Foto sendiri",
+                    },
+                }
+            ),
+            status="submitted",
+            staged_photo_name="staged-spot-update-photo.png",
+        )
+        db.add(change)
+        db.flush()
+
+        services.apply_spot_update(db, change, admin, "koreksi")
+        db.flush()
+
+        photo = db.scalar(
+            select(models.Photo).where(models.Photo.storage_name == "staged-spot-update-photo.png")
+        )
+        assert photo is not None
+        assert photo.spot_id == spot.id
+        assert photo.status == "approved"
+        assert photo.intended_use == "publik"
+        assert photo.caption == "Foto patokan baru"
+        assert photo.license_note == "Foto sendiri"
+        assert photo.original_name == "patokan.png"
+        assert photo.uploaded_by_id == submitter.id
+        db.rollback()
+
+
 def test_create_placement_rejects_unknown_and_mismatched_brand_links():
     with SessionLocal() as db:
         spot = _published_spot(db)
@@ -407,6 +450,24 @@ def test_validate_create_location_payload_accepts_supported_photo_intended_use(i
     assert services.validate_create_location_payload(payload) is None
 
 
+def test_validate_spot_update_payload_accepts_optional_photo_and_rejects_invalid_values():
+    assert services.validate_spot_update_payload({"changes": {}}) is None
+    for intended_use in ("", "bukti_internal", "bukti_internal_dan_publik", "publik"):
+        assert (
+            services.validate_spot_update_payload(
+                {"changes": {}, "photo": {"intended_use": intended_use, "caption": "Foto"}}
+            )
+            is None
+        )
+    for intended_use in ("nilai-asing", ["publik"]):
+        with pytest.raises(ValueError, match="Tujuan foto tidak dikenali"):
+            services.validate_spot_update_payload(
+                {"changes": {}, "photo": {"intended_use": intended_use}}
+            )
+    with pytest.raises(ValueError, match="Kolom caption maksimal 300 karakter"):
+        services.validate_spot_update_payload({"changes": {}, "photo": {"caption": "x" * 301}})
+
+
 @pytest.mark.parametrize(
     ("validator", "payload"),
     [
@@ -415,6 +476,7 @@ def test_validate_create_location_payload_accepts_supported_photo_intended_use(i
         (services.validate_create_location_payload, {"photo": "publik"}),
         (services.validate_spot_update_payload, []),
         (services.validate_spot_update_payload, {"changes": "bukan"}),
+        (services.validate_spot_update_payload, {"changes": {}, "photo": "publik"}),
         (services.validate_placement_change_payload, []),
         (services.validate_placement_change_payload, {"action": "replace", "replacement": ["x"]}),
         (services.validate_placement_change_payload, {"action": ["close"]}),

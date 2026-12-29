@@ -255,6 +255,247 @@ def test_spot_update_requires_admin_approval_before_public_change():
         assert spot.public_events
 
 
+def test_spot_update_proposal_with_photo_is_staged_then_published():
+    from io import BytesIO
+
+    from PIL import Image as PILImage
+
+    from app.db import UPLOAD_DIR
+
+    info = _create_spot_with_placement("foto-usulan")
+    buffer = BytesIO()
+    PILImage.new("RGB", (4, 4), "blue").save(buffer, format="PNG")
+    photo_bytes = buffer.getvalue()
+    staged_name = None
+    photo_id = None
+    change_id = None
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            form_page = petugas.get(f"/internal/titik/{info['spot_id']}/usulkan")
+            assert form_page.status_code == 200
+            assert 'enctype="multipart/form-data"' in form_page.text
+            assert 'name="photo"' in form_page.text
+            posted = petugas.post(
+                f"/internal/titik/{info['spot_id']}/usulkan",
+                data={
+                    "csrf_token": csrf(petugas),
+                    "floor": "3",
+                    "zone_landmark": info["spot_name"] + " patokan",
+                    "existence_status": "ada",
+                    "access_groups": ["umum"],
+                    "photo_intended_use": "publik",
+                    "photo_caption": "Patokan lift",
+                    "photo_license_note": "Foto sendiri",
+                },
+                files={"photo": ("patokan.png", photo_bytes, "image/png")},
+                follow_redirects=True,
+            )
+            assert "menunggu pemeriksaan admin" in posted.text
+
+        with SessionLocal() as db:
+            change = db.scalar(
+                select(models.ChangeRequest)
+                .where(
+                    models.ChangeRequest.kind == "spot_update",
+                    models.ChangeRequest.target_spot_id == info["spot_id"],
+                )
+                .order_by(models.ChangeRequest.created_at.desc())
+            )
+            change_id = change.id
+            staged_name = change.staged_photo_name
+            assert staged_name and staged_name.startswith("staged-")
+            assert (UPLOAD_DIR / staged_name).exists()
+            payload = json.loads(change.payload_json)
+            assert payload["photo"] == {
+                "intended_use": "publik",
+                "caption": "Patokan lift",
+                "license_note": "Foto sendiri",
+                "original_name": "patokan.png",
+            }
+            assert (
+                db.scalar(select(models.Photo.id).where(models.Photo.spot_id == info["spot_id"]))
+                is None
+            )
+
+        preview_url = f"/admin/usulan/{change_id}/foto"
+        with TestClient(app) as anonymous:
+            unauthorized = anonymous.get(preview_url, follow_redirects=False)
+            assert unauthorized.status_code == 303
+            assert unauthorized.headers["location"].startswith("/masuk")
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            forbidden = petugas.get(preview_url, follow_redirects=False)
+            assert forbidden.status_code == 303
+            assert forbidden.headers["location"] == "/"
+
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            detail = admin.get(f"/admin/usulan/{change_id}")
+            assert f'src="/admin/usulan/{change_id}/foto"' in detail.text
+            assert "belum dibuka" not in detail.text
+            preview = admin.get(preview_url)
+            assert preview.status_code == 200
+            assert preview.headers["x-content-type-options"] == "nosniff"
+            assert preview.headers["cache-control"] == "no-store, private"
+            assert preview.content.startswith(b"\x89PNG")
+            approved = admin.post(
+                f"/admin/usulan/{change_id}/keputusan",
+                data={
+                    "csrf_token": csrf(admin),
+                    "action": "approve",
+                    "change_kind": "lapangan",
+                    "review_note": "Foto jelas.",
+                },
+                follow_redirects=True,
+            )
+            assert "data publik diperbarui" in approved.text
+
+        with SessionLocal() as db:
+            photo = db.scalar(select(models.Photo).where(models.Photo.storage_name == staged_name))
+            assert photo is not None
+            photo_id = photo.id
+            submitter = db.scalar(
+                select(models.User).where(models.User.email == "petugas@example.com")
+            )
+            assert photo.spot_id == info["spot_id"]
+            assert photo.status == "approved"
+            assert photo.intended_use == "publik"
+            assert photo.caption == "Patokan lift"
+            assert photo.license_note == "Foto sendiri"
+            assert photo.original_name == "patokan.png"
+            assert photo.uploaded_by_id == submitter.id
+
+        with TestClient(app) as public:
+            spot_page = public.get(f"/venue/{info['venue_slug']}/titik/{info['spot_slug']}")
+            assert f"/photos/{photo_id}" in spot_page.text
+            served = public.get(f"/photos/{photo_id}")
+            assert served.status_code == 200
+            assert served.content.startswith(b"\x89PNG")
+    finally:
+        _delete_test_spot(info["spot_id"])
+        with SessionLocal() as db:
+            if change_id:
+                item = db.get(models.ChangeRequest, change_id)
+                if item is not None:
+                    db.delete(item)
+            db.commit()
+        if staged_name:
+            (UPLOAD_DIR / staged_name).unlink(missing_ok=True)
+
+
+def test_spot_update_rejects_invalid_photo_and_cleans_up_on_commit_failure(monkeypatch):
+    from io import BytesIO
+
+    from PIL import Image as PILImage
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db import UPLOAD_DIR
+
+    info = _create_spot_with_placement("foto-gagal")
+    buffer = BytesIO()
+    PILImage.new("RGB", (4, 4), "red").save(buffer, format="PNG")
+    photo_bytes = buffer.getvalue()
+    before_files = {path.name for path in UPLOAD_DIR.glob("staged-*")}
+    with SessionLocal() as db:
+        before_requests = len(
+            db.scalars(
+                select(models.ChangeRequest.id).where(
+                    models.ChangeRequest.target_spot_id == info["spot_id"]
+                )
+            ).all()
+        )
+
+    def fail_commit(self):
+        raise IntegrityError("INSERT INTO change_requests", {}, Exception("boom"))
+
+    try:
+        with TestClient(app) as petugas:
+            login(petugas, "petugas@example.com", "Petugas123!")
+            token = csrf(petugas)
+            base = {
+                "csrf_token": token,
+                "floor": "3",
+                "zone_landmark": "Patokan uji foto gagal",
+                "existence_status": "ada",
+                "access_groups": ["umum"],
+            }
+            for extra, message in (
+                ({"photo_intended_use": "sembarang"}, "Tujuan foto tidak dikenali"),
+                ({"photo_caption": "x" * 301}, "Kolom caption maksimal 300 karakter"),
+            ):
+                response = petugas.post(
+                    f"/internal/titik/{info['spot_id']}/usulkan",
+                    data={**base, **extra},
+                    files={"photo": ("patokan.png", photo_bytes, "image/png")},
+                )
+                assert response.status_code == 400, extra
+                assert message in response.text, extra
+                assert {path.name for path in UPLOAD_DIR.glob("staged-*")} == before_files
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "commit", fail_commit)
+                response = petugas.post(
+                    f"/internal/titik/{info['spot_id']}/usulkan",
+                    data={**base, "photo_intended_use": "publik"},
+                    files={"photo": ("patokan.png", photo_bytes, "image/png")},
+                    follow_redirects=True,
+                )
+            assert response.status_code == 200
+            assert "Usulan gagal disimpan" in response.text
+        assert {path.name for path in UPLOAD_DIR.glob("staged-*")} == before_files
+        with SessionLocal() as db:
+            after = len(
+                db.scalars(
+                    select(models.ChangeRequest.id).where(
+                        models.ChangeRequest.target_spot_id == info["spot_id"]
+                    )
+                ).all()
+            )
+        assert after == before_requests
+    finally:
+        _delete_test_spot(info["spot_id"])
+
+
+def test_admin_staged_photo_preview_handles_missing_requests_and_files():
+    with SessionLocal() as db:
+        submitter = db.scalar(select(models.User).where(models.User.role == "data_entry"))
+        no_photo = models.ChangeRequest(
+            submitter_id=submitter.id,
+            kind="spot_update",
+            payload_json="{}",
+            status="submitted",
+        )
+        missing_file = models.ChangeRequest(
+            submitter_id=submitter.id,
+            kind="spot_update",
+            payload_json="{}",
+            staged_photo_name="staged-" + "e" * 32 + ".jpg",
+            status="submitted",
+        )
+        db.add_all([no_photo, missing_file])
+        db.commit()
+        no_photo_id, missing_file_id = no_photo.id, missing_file.id
+    try:
+        with TestClient(app) as anonymous:
+            unauthorized = anonymous.get(
+                f"/admin/usulan/{no_photo_id}/foto", follow_redirects=False
+            )
+            assert unauthorized.status_code == 303
+            assert unauthorized.headers["location"].startswith("/masuk")
+        with TestClient(app) as admin:
+            login(admin, "admin@example.com", "Admin123!")
+            assert admin.get("/admin/usulan/tidak-ada/foto").status_code == 404
+            assert admin.get(f"/admin/usulan/{no_photo_id}/foto").status_code == 404
+            assert admin.get(f"/admin/usulan/{missing_file_id}/foto").status_code == 404
+    finally:
+        with SessionLocal() as db:
+            for item_id in (no_photo_id, missing_file_id):
+                item = db.get(models.ChangeRequest, item_id)
+                if item is not None:
+                    db.delete(item)
+            db.commit()
+
+
 def test_create_location_proposal_and_admin_publication():
     with SessionLocal() as db:
         chair_type = db.scalar(
@@ -6391,6 +6632,8 @@ def test_proposal_and_venue_forms_include_field_maxlengths():
                     ("walking_directions", 1000),
                     ("notes", 2000),
                     ("source_url", 600),
+                    ("photo_caption", 300),
+                    ("photo_license_note", 400),
                 ],
                 f"/internal/penempatan/{info['placement_id']}/usulkan": [
                     ("notes", 2000),
