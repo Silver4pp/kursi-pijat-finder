@@ -3,6 +3,7 @@
 import logging
 import runpy
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -49,6 +50,19 @@ def test_database_reachable_probes_external_url_and_disposes_engine(monkeypatch)
     monkeypatch.setattr(app_db, "create_engine", lambda url, **kwargs: broken_engine)
     assert app_db._database_reachable("postgresql+psycopg://example.invalid/app") is False
     assert broken_engine.disposed is True
+
+
+def test_ensure_data_dirs_reports_unwritable_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(app_db, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(app_db, "IS_SQLITE", False)
+
+    def deny(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", deny)
+
+    with pytest.raises(RuntimeError, match="tidak dapat ditulis"):
+        app_db.ensure_data_dirs()
 
 
 def test_configure_logging_configures_root_only_when_unhandled(monkeypatch):

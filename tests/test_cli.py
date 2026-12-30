@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app import cli, models
-from app.db import SessionLocal
+from app.db import REQUESTED_DATABASE_URL, SessionLocal
 from app.security import validate_password, verify_password
 
 
@@ -122,6 +122,67 @@ def test_create_admin_requires_interactive_terminal(monkeypatch):
         assert (
             db.scalar(select(models.User).where(models.User.email == "cli-tty@example.com")) is None
         )
+
+
+def test_create_admin_refuses_invalid_runtime_config(monkeypatch, capsys):
+    email = "cli-config@example.com"
+    seen: dict[str, str | None] = {}
+
+    def invalid(url):
+        seen["url"] = url
+        return ["COOKIE_SECURE must be 1 in production"]
+
+    monkeypatch.setattr(cli.config, "validate_runtime_config", invalid)
+    monkeypatch.setattr(cli, "_is_interactive", lambda: pytest.fail("must not prompt"))
+
+    code = cli.main(["create-admin", "--name", "Admin Config", "--email", email])
+
+    assert code == 1
+    assert seen["url"] == REQUESTED_DATABASE_URL
+    err = capsys.readouterr().err
+    assert "Konfigurasi tidak valid" in err
+    assert "COOKIE_SECURE must be 1 in production" in err
+    with SessionLocal() as db:
+        assert db.scalar(select(models.User).where(models.User.email == email)) is None
+
+
+def test_create_admin_refuses_blocked_database_fallback(monkeypatch, capsys):
+    email = "cli-blocked-fallback@example.com"
+    monkeypatch.setattr(
+        cli,
+        "fallback_block_reason",
+        lambda allow: "Database eksternal tidak dapat dihubungi dan ALLOW_DATABASE_FALLBACK=0.",
+    )
+    monkeypatch.setattr(cli, "_is_interactive", lambda: pytest.fail("must not prompt"))
+
+    code = cli.main(["create-admin", "--name", "Admin Fallback", "--email", email])
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "ALLOW_DATABASE_FALLBACK=0" in err
+    with SessionLocal() as db:
+        assert db.scalar(select(models.User).where(models.User.email == email)) is None
+
+
+def test_create_admin_warns_when_database_fallback_is_allowed(monkeypatch, capsys):
+    email = "cli-fallback-warning@example.com"
+    monkeypatch.setattr(
+        cli,
+        "fallback_warning",
+        lambda: "Database eksternal tidak terjangkau; aplikasi memakai SQLite lokal.",
+    )
+
+    code = _run_cli(
+        monkeypatch,
+        ["Rahasia99", "Rahasia99"],
+        ["create-admin", "--name", "Admin Warn", "--email", email],
+    )
+
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "memakai SQLite lokal" in err
+    with SessionLocal() as db:
+        assert db.scalar(select(models.User).where(models.User.email == email)) is not None
 
 
 def test_is_interactive_reads_stdin_tty(monkeypatch):
