@@ -54,6 +54,29 @@ jobs:
       - name: Test
         run: python -m pytest -q tests
 
+  e2e:
+    # Browser proof of the critical flows: staff proposal with photo, admin
+    # approval, public photo rendering, rating submission, and rating approval.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install locked dependencies
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Browser E2E tests
+        run: python -m pytest -q -m e2e tests/e2e
+
   postgres:
     # First-boot proof (T-3): a brand-new PostgreSQL server must come up
     # schema-created, migrated, seeded, and writable with no SQLite fallback.

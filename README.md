@@ -185,6 +185,22 @@ powershell -ExecutionPolicy Bypass -File .\scripts\pg_test.ps1 -Python "D:\Work\
 
 Skrip mengunduh PostgreSQL 16.9 portable, memeriksa SHA-256 arsip, membuat cluster sementara di folder temp, menjalankan seluruh suite dengan `KPF_TEST_DATABASE_URL` menunjuk ke database `kpf` yang masih kosong, lalu menghentikan server dan menghapus foldernya. Port bawaan `5433`; ganti dengan `-Port` bila bentrok. Di Linux/macOS jalankan PostgreSQL sendiri lalu set `KPF_TEST_DATABASE_URL` sebelum `pytest`.
 
+### Menjalankan test E2E browser
+
+Test E2E Playwright ada di `tests/e2e/` dan ditandai marker `e2e`. `pytest tests` biasa melewatinya, jadi browser tidak diperlukan untuk unit/integration test. Pasang Chromium sekali, lalu jalankan:
+
+```powershell
+& "$venv\Scripts\python.exe" -m playwright install chromium
+& "$venv\Scripts\python.exe" -m pytest -q -m e2e tests/e2e
+```
+
+```bash
+"$VENV_DIR/bin/python" -m playwright install chromium
+"$VENV_DIR/bin/python" -m pytest -q -m e2e tests/e2e
+```
+
+Fixture `tests/e2e/conftest.py` menjalankan Uvicorn sungguhan di subprocess dengan SQLite, folder unggahan, dan port bebas sementara, lalu mengisi data contoh lewat lifespan. Setiap test membuka browser Chromium baru; alur yang diuji adalah usulan petugas dengan foto sampai disetujui admin dan tampil publik, serta rating pengguna sampai disetujui admin dan mulai dihitung. Di CI, job `e2e` memasang Chromium beserta dependensi sistemnya dengan `--with-deps`.
+
 ## Operasional
 
 Panduan untuk operator tersedia di [docs/OPERATIONS.md](docs/OPERATIONS.md): konfigurasi produksi minimum, health check (`GET /health`), log startup, pembersihan otomatis, pencadangan dan pemulihan SQLite/PostgreSQL, upgrade/rollback, serta pemecahan masalah.

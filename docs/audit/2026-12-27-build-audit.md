@@ -202,8 +202,11 @@ Cache-busting diperbarui untuk `app.js` (`app/templates/base.html:91`) dan
   `docs/tdd/pending-photo-for-existing-spot.tdd.md`.
 - `pip_audit` tanpa ignore masih exit 1 sampai Pillow merilis perbaikan
   CVE-2026-137940.
-- Tidak ada runner E2E Playwright di proyek; perilaku JS diverifikasi lewat test
-  statis + pengecekan browser manual.
+- Suite E2E Playwright ditambahkan pada 2026-12-30 untuk alur kritis usulan
+  petugas + foto sampai persetujuan admin dan rating sampai persetujuan admin
+  (`tests/e2e/`, job CI `e2e`); lihat
+  `docs/tdd/playwright-e2e-critical-flows.tdd.md`. Perilaku JS lainnya tetap
+  diverifikasi lewat test statis + pengecekan browser manual.
 - Halaman 404 HTML hanya untuk `GET` dengan `Accept: text/html`.
 
 ## Verifikasi akhir
@@ -212,6 +215,7 @@ Cache-busting diperbarui untuk `app.js` (`app/templates/base.html:91`) dan
 |---|---|
 | `pytest --cov=app --cov-report=term-missing tests` (SQLite) | **318 passed, 7 skipped**, coverage **100%** (2508 statement, 0 miss) |
 | `scripts/pg_test.ps1` (PostgreSQL 16.9 port 5433) | **325 passed** |
+| `pytest -q -m e2e tests/e2e` (Playwright Chromium) | **2 passed** |
 | `ruff check .` | bersih |
 | `ruff format --check .` | 44 file terformat |
 | `pip_audit` dengan ignore CVE-2026-137940 | exit 0 (`1 ignored`) |

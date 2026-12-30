@@ -9,3 +9,6 @@ colorama>=0.4,<1.0
 httpx2>=2.16,<3.0
 ruff>=0.17,<1.0
 pip-audit>=2.10,<3.0
+# Browser E2E tests; install Chromium separately with:
+#   python -m playwright install chromium
+playwright>=1.66,<2.0
