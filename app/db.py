@@ -202,6 +202,23 @@ def _ensure_chair_type_slug_unique(conn) -> None:
     )
 
 
+def _backfill_suggest_index(conn) -> None:
+    """Create and repopulate the autocomplete bigram index from current names."""
+    from . import models
+
+    models.SuggestIndex.__table__.create(conn, checkfirst=True)
+    conn.execute(text("DELETE FROM suggest_index"))
+    rows = []
+    for kind, table in (("venue", "venues"), ("spot", "spots"), ("brand", "brands")):
+        for entity_id, name in conn.execute(text(f"SELECT id, name FROM {table}")):
+            rows.extend(
+                {"kind": kind, "ngram": gram, "entity_id": entity_id}
+                for gram in models.suggest_ngrams(name)
+            )
+    if rows:
+        conn.execute(models.SuggestIndex.__table__.insert(), rows)
+
+
 # create_all only creates missing tables, so schema changes to existing tables
 # are applied here as idempotent migrations tracked in schema_migrations.
 SCHEMA_MIGRATIONS = {
@@ -226,6 +243,7 @@ SCHEMA_MIGRATIONS = {
         "CREATE INDEX IF NOT EXISTS ix_placements_brand_id ON placements (brand_id)",
         "CREATE INDEX IF NOT EXISTS ix_placements_operator_id ON placements (operator_id)",
     ),
+    "0006_suggest_name_index": (_backfill_suggest_index,),
 }
 
 

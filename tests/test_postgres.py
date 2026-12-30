@@ -15,7 +15,7 @@ import os
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine, func, inspect, select, text
+from sqlalchemy import create_engine, event, func, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
 from app import db as app_db
@@ -124,6 +124,57 @@ def test_placement_lookup_indexes_exist_on_postgres(pg_engine, first_boot):
     indexes = {index["name"] for index in inspect(pg_engine).get_indexes("placements")}
     assert {"ix_placements_brand_id", "ix_placements_operator_id"} <= indexes
     assert "0005_placement_lookup_indexes" in first_boot["migrations"]
+
+
+def test_suggest_index_exists_and_serves_queries_on_postgres(pg_engine, first_boot):
+    from app.routes.public import api_suggest
+
+    assert "suggest_index" in first_boot["tables"]
+    indexes = {index["name"] for index in inspect(pg_engine).get_indexes("suggest_index")}
+    assert "ix_suggest_index_entity" in indexes
+    assert "0006_suggest_name_index" in first_boot["migrations"]
+
+    session = _session_factory(pg_engine)
+    slug = "pg-suggest-index-venue"
+    with session() as db:
+        venue = models.Venue(
+            name="Sugesti Postgres Unik",
+            slug=slug,
+            category="mall",
+            address="Jl. Suggest No. 1",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+        )
+        db.add(venue)
+        db.commit()
+        try:
+            statements: list[tuple[str, object]] = []
+
+            def capture(conn, cursor, statement, parameters, context, executemany):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    statements.append((statement, parameters))
+
+            tokens = sorted(
+                db.scalars(
+                    select(models.SuggestIndex.ngram).where(
+                        models.SuggestIndex.entity_id == venue.id
+                    )
+                ).all()
+            )
+            event.listen(pg_engine, "before_cursor_execute", capture)
+            try:
+                result = api_suggest(q="SUGESTI POSTGRES", db=db)
+            finally:
+                event.remove(pg_engine, "before_cursor_execute", capture)
+            assert "su" in tokens
+            assert slug in [item["slug"] for item in result["venues"]]
+            indexed = [statement for statement, _ in statements if "suggest_index" in statement]
+            assert indexed, "\n---\n".join(str(item) for item in statements)
+            assert all("LIKE" not in statement.upper() for statement, _ in statements)
+        finally:
+            db.delete(venue)
+            db.commit()
 
 
 def test_run_migrations_serializes_concurrent_workers(pg_engine, first_boot, monkeypatch):

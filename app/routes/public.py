@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse
-from sqlalchemy import or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from .. import models, services
@@ -109,18 +109,37 @@ def api_venue_spots(venue_id: str, request: Request, db: Session = Depends(get_d
     }
 
 
+def _suggest_contains(column, term_lower: str, dialect_name: str):
+    """Exact case-insensitive substring test without LIKE wildcards."""
+    lowered = func.lower(column)
+    if dialect_name == "postgresql":
+        return func.strpos(lowered, term_lower) > 0
+    return func.instr(lowered, term_lower) > 0
+
+
 @router.get("/api/v1/suggest")
 def api_suggest(q: str = "", db: Session = Depends(get_db)):
     """Lightweight autocomplete for the home search box."""
     term = (q or "").strip()
     if len(term) < 2:
         return {"venues": [], "spots": [], "brands": []}
+    term_lower = term.lower()
+    ngram = term_lower[:2]
+    dialect_name = db.get_bind().dialect.name
     venues = list(
         db.scalars(
             select(models.Venue)
+            .join(
+                models.SuggestIndex,
+                and_(
+                    models.SuggestIndex.kind == "venue",
+                    models.SuggestIndex.ngram == ngram,
+                    models.SuggestIndex.entity_id == models.Venue.id,
+                ),
+            )
             .where(
                 models.Venue.is_published.is_(True),
-                models.Venue.name.contains(term, autoescape=True),
+                _suggest_contains(models.Venue.name, term_lower, dialect_name),
             )
             .order_by(models.Venue.name)
             .limit(5)
@@ -130,11 +149,19 @@ def api_suggest(q: str = "", db: Session = Depends(get_db)):
         db.scalars(
             select(models.Spot)
             .join(models.Venue)
+            .join(
+                models.SuggestIndex,
+                and_(
+                    models.SuggestIndex.kind == "spot",
+                    models.SuggestIndex.ngram == ngram,
+                    models.SuggestIndex.entity_id == models.Spot.id,
+                ),
+            )
             .where(
                 models.Spot.is_published.is_(True),
                 models.Venue.is_published.is_(True),
                 models.Spot.existence_status == "ada",
-                models.Spot.name.contains(term, autoescape=True),
+                _suggest_contains(models.Spot.name, term_lower, dialect_name),
                 # Private-only spots are filtered in SQL so they cannot fill
                 # the LIMIT window and crowd out public suggestions.
                 or_(
@@ -150,7 +177,15 @@ def api_suggest(q: str = "", db: Session = Depends(get_db)):
     brands = list(
         db.scalars(
             select(models.Brand)
-            .where(models.Brand.name.contains(term, autoescape=True))
+            .join(
+                models.SuggestIndex,
+                and_(
+                    models.SuggestIndex.kind == "brand",
+                    models.SuggestIndex.ngram == ngram,
+                    models.SuggestIndex.entity_id == models.Brand.id,
+                ),
+            )
+            .where(_suggest_contains(models.Brand.name, term_lower, dialect_name))
             .order_by(models.Brand.name)
             .limit(3)
         ).all()

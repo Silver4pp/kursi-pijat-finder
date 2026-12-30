@@ -15,6 +15,9 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    delete,
+    event,
+    insert,
 )
 from sqlalchemy.orm import relationship
 
@@ -27,6 +30,12 @@ def new_id() -> str:
 
 def utcnow():
     return datetime.now(UTC)
+
+
+def suggest_ngrams(name: str) -> set[str]:
+    """Lowercase bigrams used by the autocomplete index for substring lookup."""
+    lowered = (name or "").lower()
+    return {lowered[index : index + 2] for index in range(len(lowered) - 1)}
 
 
 spot_access_groups = Table(
@@ -172,6 +181,17 @@ class Brand(Base):
 
     chair_types = relationship("ChairType", back_populates="brand", cascade="all, delete-orphan")
     placements = relationship("Placement", back_populates="brand")
+
+
+class SuggestIndex(Base):
+    """Bigram lookup index for case-insensitive substring autocomplete."""
+
+    __tablename__ = "suggest_index"
+    __table_args__ = (Index("ix_suggest_index_entity", "kind", "entity_id"),)
+
+    kind = Column(String(10), primary_key=True)
+    ngram = Column(String(8), primary_key=True)
+    entity_id = Column(String(64), primary_key=True)
 
 
 class Operator(Base):
@@ -456,3 +476,47 @@ class RatingAreaScore(Base):
 
     version = relationship("RatingVersion", back_populates="scores")
     body_area = relationship("BodyArea")
+
+
+def _replace_suggest_index(connection, kind: str, entity_id: str, name: str) -> None:
+    connection.execute(
+        delete(SuggestIndex).where(
+            SuggestIndex.kind == kind,
+            SuggestIndex.entity_id == entity_id,
+        )
+    )
+    grams = sorted(suggest_ngrams(name))
+    if grams:
+        connection.execute(
+            insert(SuggestIndex),
+            [{"kind": kind, "ngram": gram, "entity_id": entity_id} for gram in grams],
+        )
+
+
+def _remove_suggest_index(connection, kind: str, entity_id: str) -> None:
+    connection.execute(
+        delete(SuggestIndex).where(
+            SuggestIndex.kind == kind,
+            SuggestIndex.entity_id == entity_id,
+        )
+    )
+
+
+def _register_suggest_index_events(model, kind: str) -> None:
+    def after_insert(_mapper, connection, target):
+        _replace_suggest_index(connection, kind, target.id, target.name)
+
+    def after_update(_mapper, connection, target):
+        _replace_suggest_index(connection, kind, target.id, target.name)
+
+    def after_delete(_mapper, connection, target):
+        _remove_suggest_index(connection, kind, target.id)
+
+    event.listen(model, "after_insert", after_insert)
+    event.listen(model, "after_update", after_update)
+    event.listen(model, "after_delete", after_delete)
+
+
+_register_suggest_index_events(Venue, "venue")
+_register_suggest_index_events(Spot, "spot")
+_register_suggest_index_events(Brand, "brand")

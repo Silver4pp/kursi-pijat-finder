@@ -3360,6 +3360,230 @@ def test_suggest_api():
         assert wildcard["venues"] == []
 
 
+def test_suggest_contains_expression_uses_dialect_specific_substring_function():
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    from app.routes.public import _suggest_contains
+
+    postgres_sql = str(
+        select(models.Venue.id)
+        .where(_suggest_contains(models.Venue.name, "kopi", "postgresql"))
+        .compile(dialect=postgresql.dialect())
+    )
+    sqlite_sql = str(
+        select(models.Venue.id)
+        .where(_suggest_contains(models.Venue.name, "kopi", "sqlite"))
+        .compile(dialect=sqlite.dialect())
+    )
+    assert "strpos(lower(venues.name)" in postgres_sql
+    assert "instr(lower(venues.name)" in sqlite_sql
+    assert "LIKE" not in postgres_sql.upper()
+    assert "LIKE" not in sqlite_sql.upper()
+
+
+def test_suggest_api_uses_indexed_lookup_without_like_wildcards():
+    venue_id = None
+    with SessionLocal() as db:
+        venue = models.Venue(
+            name="Kopi Uji Indeks Suggest",
+            slug="kopi-uji-indeks-suggest",
+            category="mall",
+            address="Jl. Uji Indeks 1",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+            is_published=True,
+        )
+        db.add(venue)
+        db.flush()
+        venue_id = venue.id
+        db.add(
+            models.Spot(
+                venue_id=venue.id,
+                name="Pojok Uji Indeks Suggest",
+                slug="pojok-uji-indeks-suggest",
+                floor="2",
+                zone_landmark="Dekat lift",
+                existence_status="ada",
+                is_published=True,
+            )
+        )
+        db.add(models.Brand(name="Merk Uji Indeks Suggest", slug="merk-uji-indeks-suggest"))
+        db.commit()
+    try:
+        with TestClient(app) as client:
+            statements = _capture_selects_for_path(client, "/api/v1/suggest?q=indeks")
+            indexed_queries = [
+                statement for statement in statements if "suggest_index" in statement
+            ]
+            assert len(indexed_queries) == 3, "\n---\n".join(statements)
+            for statement in statements:
+                assert "LIKE" not in statement.upper(), statement
+            for statement in indexed_queries:
+                assert "NGRAM" in statement.upper(), statement
+                assert "JOIN" in statement.upper(), statement
+            data = client.get("/api/v1/suggest", params={"q": "indeks"}).json()
+            assert "Kopi Uji Indeks Suggest" in [v["name"] for v in data["venues"]]
+            assert "Pojok Uji Indeks Suggest" in [s["name"] for s in data["spots"]]
+            assert "Merk Uji Indeks Suggest" in [b["name"] for b in data["brands"]]
+    finally:
+        with SessionLocal() as db:
+            venue = db.get(models.Venue, venue_id)
+            if venue:
+                db.delete(venue)
+            brand = db.scalar(
+                select(models.Brand).where(models.Brand.slug == "merk-uji-indeks-suggest")
+            )
+            if brand:
+                db.delete(brand)
+            db.commit()
+
+
+def test_suggest_keeps_literal_wildcards_and_two_character_terms():
+    venue_ids: list[str] = []
+    brand_ids: list[str] = []
+    with SessionLocal() as db:
+        for name, slug in (
+            ("Promo 50% Diskon", "promo-50-diskon"),
+            ("Kopi Dua Huruf", "kopi-dua-huruf"),
+        ):
+            venue = models.Venue(
+                name=name,
+                slug=slug,
+                category="mall",
+                address="Jl. Uji Wildcard 1",
+                admin_city="Jakarta Pusat",
+                latitude=-6.2,
+                longitude=106.8,
+                is_published=True,
+            )
+            db.add(venue)
+            db.flush()
+            venue_ids.append(venue.id)
+        for name, slug in (
+            ("Merk A_B Uji", "merk-a-b-uji"),
+            ("Merk AXB Uji", "merk-axb-uji"),
+        ):
+            brand = models.Brand(name=name, slug=slug)
+            db.add(brand)
+            db.flush()
+            brand_ids.append(brand.id)
+        db.commit()
+    try:
+        with TestClient(app) as client:
+            short = client.get("/api/v1/suggest", params={"q": "Ko"}).json()
+            assert "Kopi Dua Huruf" in [venue["name"] for venue in short["venues"]]
+
+            percent = client.get("/api/v1/suggest", params={"q": "50%"}).json()
+            assert "Promo 50% Diskon" in [venue["name"] for venue in percent["venues"]]
+
+            underscore = client.get("/api/v1/suggest", params={"q": "a_b"}).json()
+            brand_names = [brand["name"] for brand in underscore["brands"]]
+            assert "Merk A_B Uji" in brand_names
+            assert "Merk AXB Uji" not in brand_names
+
+            half_wildcard = client.get("/api/v1/suggest", params={"q": "5_"}).json()
+            assert half_wildcard["venues"] == []
+
+            double_percent = client.get("/api/v1/suggest", params={"q": "%%"}).json()
+            assert double_percent["venues"] == []
+            assert double_percent["brands"] == []
+    finally:
+        with SessionLocal() as db:
+            for venue_id in venue_ids:
+                venue = db.get(models.Venue, venue_id)
+                if venue:
+                    db.delete(venue)
+            for brand_id in brand_ids:
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+            db.commit()
+
+
+def test_suggest_index_tracks_name_updates_and_deletes():
+    venue_id = brand_id = None
+    with SessionLocal() as db:
+        venue = models.Venue(
+            name="Kopi Fajar Suggest",
+            slug="kopi-fajar-suggest",
+            category="mall",
+            address="Jl. Uji Sinkron 1",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+            is_published=True,
+        )
+        db.add(venue)
+        db.flush()
+        venue_id = venue.id
+        db.add(
+            models.Spot(
+                venue_id=venue.id,
+                name="Titik Fajar Suggest",
+                slug="titik-fajar-suggest",
+                floor="1",
+                zone_landmark="Dekat pintu",
+                existence_status="ada",
+                is_published=True,
+            )
+        )
+        brand = models.Brand(name="Merk Fajar Suggest", slug="merk-fajar-suggest")
+        db.add(brand)
+        db.flush()
+        brand_id = brand.id
+        db.commit()
+    try:
+        with TestClient(app) as client:
+            before = client.get("/api/v1/suggest", params={"q": "fajar"}).json()
+            assert "Kopi Fajar Suggest" in [v["name"] for v in before["venues"]]
+            assert "Titik Fajar Suggest" in [s["name"] for s in before["spots"]]
+            assert "Merk Fajar Suggest" in [b["name"] for b in before["brands"]]
+
+            with SessionLocal() as db:
+                venue = db.get(models.Venue, venue_id)
+                venue.name = "Kopi Senja Suggest"
+                spot = db.scalar(
+                    select(models.Spot).where(models.Spot.slug == "titik-fajar-suggest")
+                )
+                spot.name = "Titik Senja Suggest"
+                brand = db.get(models.Brand, brand_id)
+                brand.name = "Merk Senja Suggest"
+                db.commit()
+
+            stale = client.get("/api/v1/suggest", params={"q": "fajar"}).json()
+            assert "Kopi Fajar Suggest" not in [v["name"] for v in stale["venues"]]
+            assert "Titik Fajar Suggest" not in [s["name"] for s in stale["spots"]]
+            assert "Merk Fajar Suggest" not in [b["name"] for b in stale["brands"]]
+
+            fresh = client.get("/api/v1/suggest", params={"q": "senja"}).json()
+            assert "Kopi Senja Suggest" in [v["name"] for v in fresh["venues"]]
+            assert "Titik Senja Suggest" in [s["name"] for s in fresh["spots"]]
+            assert "Merk Senja Suggest" in [b["name"] for b in fresh["brands"]]
+
+            with SessionLocal() as db:
+                venue = db.get(models.Venue, venue_id)
+                if venue:
+                    db.delete(venue)
+                brand = db.get(models.Brand, brand_id)
+                if brand:
+                    db.delete(brand)
+                db.commit()
+                venue_id = brand_id = None
+
+            deleted = client.get("/api/v1/suggest", params={"q": "senja"}).json()
+            assert deleted == {"venues": [], "spots": [], "brands": []}
+    finally:
+        with SessionLocal() as db:
+            venue = db.get(models.Venue, venue_id) if venue_id else None
+            if venue:
+                db.delete(venue)
+            brand = db.get(models.Brand, brand_id) if brand_id else None
+            if brand:
+                db.delete(brand)
+            db.commit()
+
+
 def test_create_location_normalises_comma_coordinates():
     with SessionLocal() as db:
         admin = db.scalar(select(models.User).where(models.User.email == "admin@example.com"))
@@ -3628,6 +3852,76 @@ def test_placement_lookup_indexes_migration_adds_missing_indexes(tmp_path):
         indexes = {index["name"] for index in inspect(legacy_engine).get_indexes("placements")}
         assert {"ix_placements_brand_id", "ix_placements_operator_id"} <= indexes
         assert "0005_placement_lookup_indexes" in applied
+    finally:
+        legacy_engine.dispose()
+
+
+def test_suggest_index_is_created_on_fresh_schema(tmp_path):
+    fresh_engine = create_engine(f"sqlite:///{tmp_path / 'fresh-suggest-index.db'}")
+    app_db.Base.metadata.create_all(fresh_engine)
+    try:
+        inspector = inspect(fresh_engine)
+        assert "suggest_index" in inspector.get_table_names()
+        indexes = {index["name"] for index in inspector.get_indexes("suggest_index")}
+        assert "ix_suggest_index_entity" in indexes
+        primary_key = inspector.get_pk_constraint("suggest_index")
+        assert primary_key["constrained_columns"] == ["kind", "ngram", "entity_id"]
+    finally:
+        fresh_engine.dispose()
+
+
+def test_suggest_index_migration_backfills_existing_names_idempotently(tmp_path):
+    from unittest.mock import patch
+
+    legacy_engine = create_engine(f"sqlite:///{tmp_path / 'legacy-suggest-index.db'}")
+    app_db.Base.metadata.create_all(legacy_engine)
+    try:
+        with legacy_engine.begin() as conn:
+            conn.execute(text("DROP TABLE suggest_index"))
+            conn.execute(
+                text(
+                    "INSERT INTO venues (id, name, slug, category, address, admin_city, latitude, "
+                    "longitude, is_published, version, created_at, updated_at) VALUES "
+                    "('v1', 'Kopi Lama', 'kopi-lama', 'mall', 'Jl. Lama', 'Jakarta Pusat', "
+                    "-6.2, 106.8, 1, 1, '2026-01-01', '2026-01-01')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO spots (id, venue_id, name, slug, floor, zone_landmark, "
+                    "existence_status, is_published, version, created_at, updated_at) VALUES "
+                    "('s1', 'v1', 'Titik Lama', 'titik-lama', '1', 'Dekat pintu', 'ada', 1, 1, "
+                    "'2026-01-01', '2026-01-01')"
+                )
+            )
+            conn.execute(
+                text("INSERT INTO brands (id, name, slug) VALUES ('b1', 'Merk Lama', 'merk-lama')")
+            )
+        with patch.object(app_db, "engine", legacy_engine):
+            app_db.run_migrations()
+            app_db.run_migrations()
+        with legacy_engine.connect() as conn:
+            applied = set(conn.execute(text("SELECT name FROM schema_migrations")).scalars())
+            rows = set(conn.execute(text("SELECT kind, ngram, entity_id FROM suggest_index")).all())
+        assert "0006_suggest_name_index" in applied
+        assert {gram for kind, gram, entity in rows if (kind, entity) == ("venue", "v1")} == set(
+            models.suggest_ngrams("Kopi Lama")
+        )
+        assert {gram for kind, gram, entity in rows if (kind, entity) == ("spot", "s1")} == set(
+            models.suggest_ngrams("Titik Lama")
+        )
+        assert {gram for kind, gram, entity in rows if (kind, entity) == ("brand", "b1")} == set(
+            models.suggest_ngrams("Merk Lama")
+        )
+
+        with legacy_engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM schema_migrations WHERE name = '0006_suggest_name_index'")
+            )
+        with patch.object(app_db, "engine", legacy_engine):
+            app_db.run_migrations()
+        with legacy_engine.connect() as conn:
+            assert conn.execute(text("SELECT COUNT(*) FROM suggest_index")).scalar() == len(rows)
     finally:
         legacy_engine.dispose()
 

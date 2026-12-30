@@ -208,6 +208,12 @@ Cache-busting diperbarui untuk `app.js` (`app/templates/base.html:91`) dan
   `docs/tdd/playwright-e2e-critical-flows.tdd.md`. Perilaku JS lainnya tetap
   diverifikasi lewat test statis + pengecekan browser manual.
 - Halaman 404 HTML hanya untuk `GET` dengan `Accept: text/html`.
+- Tindak lanjut R-9 untuk `api_suggest` ditutup pada 2026-12-30: pencarian
+  `GET /api/v1/suggest` tidak lagi memakai `LIKE '%term%'`, melainkan index
+  bigram `suggest_index` (migrasi `0006_suggest_name_index`, sinkron lewat ORM
+  events) dengan verifikasi substring `instr`/`strpos`; semantik respons,
+  wildcard literal, dan filter private-only dipertahankan; lihat
+  `docs/tdd/suggest-bigram-index.tdd.md`.
 
 ## Verifikasi akhir
 
