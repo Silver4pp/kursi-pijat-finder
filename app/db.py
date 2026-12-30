@@ -1,4 +1,5 @@
 import os
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -247,18 +248,28 @@ SCHEMA_MIGRATIONS = {
 }
 
 
+def _ensure_directory_writable(path: Path) -> None:
+    """Create a directory and prove it accepts writes before serving traffic."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path, prefix=".kpf-write-test-", delete=True):
+            pass
+    except OSError as exc:
+        raise RuntimeError(f"Direktori {path} tidak dapat ditulis: {exc.strerror or exc}") from exc
+
+
 def ensure_data_dirs() -> None:
     """Create the database and upload directories on demand, not at import time.
 
     Importing app.db must stay side-effect free so tooling (tests, migrations,
     static analysis) can import the models without touching the filesystem.
     """
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_directory_writable(UPLOAD_DIR)
     if IS_SQLITE and not IS_MEMORY_SQLITE:
         # Only create the directory that actually holds the configured database,
         # so a test run pointed at a temp path never leaves data/ behind.
         db_parent = Path(DATABASE_URL.split("///", 1)[-1]).resolve().parent
-        db_parent.mkdir(parents=True, exist_ok=True)
+        _ensure_directory_writable(db_parent)
 
 
 def _acquire_migration_lock(conn) -> None:

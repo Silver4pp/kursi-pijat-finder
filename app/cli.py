@@ -13,8 +13,17 @@ import sys
 
 from sqlalchemy import select
 
-from . import models
-from .db import Base, SessionLocal, engine, ensure_data_dirs, run_migrations
+from . import config, models
+from .db import (
+    REQUESTED_DATABASE_URL,
+    Base,
+    SessionLocal,
+    engine,
+    ensure_data_dirs,
+    fallback_block_reason,
+    fallback_warning,
+    run_migrations,
+)
 from .security import hash_password, validate_password
 from .seed import seed_database
 
@@ -74,6 +83,17 @@ def _cmd_create_admin(args: argparse.Namespace) -> int:
     if len(name) > NAME_MAX_LENGTH or len(email) > EMAIL_MAX_LENGTH:
         print("Nama atau email terlalu panjang.", file=sys.stderr)
         return 1
+    problems = config.validate_runtime_config(REQUESTED_DATABASE_URL)
+    if problems:
+        print("Konfigurasi tidak valid:\n- " + "\n- ".join(problems), file=sys.stderr)
+        return 1
+    block_reason = fallback_block_reason(config.ALLOW_DATABASE_FALLBACK)
+    if block_reason:
+        print(block_reason, file=sys.stderr)
+        return 1
+    notice = fallback_warning()
+    if notice:
+        print(notice, file=sys.stderr)
     if not _is_interactive():
         print(
             "create-admin butuh terminal interaktif; "
