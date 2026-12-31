@@ -217,20 +217,25 @@ Cache-busting diperbarui untuk `app.js` (`app/templates/base.html:91`) dan
 
 ## Verifikasi akhir
 
-| Pemeriksaan | Hasil |
+| Pemeriksaan | Hasil (per 2026-12-31, setelah R-6, R-9, dan guard kesiapan produksi) |
 |---|---|
-| `pytest --cov=app --cov-report=term-missing tests` (SQLite) | **318 passed, 7 skipped**, coverage **100%** (2508 statement, 0 miss) |
-| `scripts/pg_test.ps1` (PostgreSQL 16.9 port 5433) | **325 passed** |
+| `pytest --cov=app --cov-report=term-missing tests` (SQLite) | **334 passed, 8 skipped, 2 deselected**, coverage **100%** (2609 statement, 0 miss) |
+| `scripts/pg_test.ps1` (PostgreSQL 16.9 port 5433) | **342 passed, 2 deselected** |
 | `pytest -q -m e2e tests/e2e` (Playwright Chromium) | **2 passed** |
 | `ruff check .` | bersih |
-| `ruff format --check .` | 44 file terformat |
-| `pip_audit` dengan ignore CVE-2026-137940 | exit 0 (`1 ignored`) |
+| `ruff format --check .` | 51 file terformat |
+| `pip_audit -r requirements.txt -r requirements-dev.txt --ignore-vuln CVE-2026-137940` | exit 0 (`No known vulnerabilities found, 1 ignored`) |
+| Smoke test `APP_ENV=production` lokal | `/health` 200; HSTS/CSP/X-Frame-Options/Referrer-Policy/Permissions-Policy terkirim; `/admin` dan `/internal` 303 ke `/masuk`; tanpa akun demo |
 | Lighthouse halaman rating | accessibility/best-practices/SEO = 1.00/1.00/1.00 |
 | Lighthouse halaman 404 | accessibility/best-practices/SEO = 1.00/1.00/1.00 |
 
 Baseline sebelum audit: 293 passed (Phase 1), 313 passed (setelah Phase 2),
 318 passed (setelah Phase 3) pada SQLite; PostgreSQL 300 -> 320 -> 325 passed.
-Coverage tetap 100% pada setiap tahap.
+Coverage tetap 100% pada setiap tahap. Angka di atas diperbarui setelah
+tindak lanjut R-6 (`docs/tdd/pending-photo-for-existing-spot.tdd.md`), R-9
+(`docs/tdd/suggest-bigram-index.tdd.md`), dan guard kesiapan produksi
+(`docs/tdd/cli-production-readiness-guards.tdd.md`,
+`docs/audit/2026-12-31-production-readiness.md`).
 
 ## Commit lokal
 
@@ -245,4 +250,6 @@ Coverage tetap 100% pada setiap tahap.
 | `6c29dbd` | Perbaikan UI/UX U-01..U-05 |
 
 Laporan TDD Phase 3: `docs/tdd/ui-accessibility-regressions.tdd.md`.
-Semua commit belum di-push.
+Commit audit di atas sudah di-push ke `origin/silver4sh-dev` bersama commit
+tindak lanjut berikutnya (remote berada di `a8f61e0` saat laporan ini
+diverifikasi).

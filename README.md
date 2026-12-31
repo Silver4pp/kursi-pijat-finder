@@ -28,7 +28,7 @@ Gaya tampilan ada di satu berkas `app/static/css/theme.css`: design tokens (pale
 
 ## Menjalankan aplikasi
 
-Gunakan Python 3.11 atau yang lebih baru. Instalasi dan pengujian telah dijalankan dengan Python 3.15.2 di Linux.
+Gunakan Python 3.11 atau yang lebih baru. Instalasi dan pengujian telah dijalankan dengan Python 3.15.2 di Windows; CI menjalankan test di Linux dengan Python 3.11 dan 3.15.
 
 Uvicorn dipasang tanpa paket tambahan `standard` karena aplikasi tidak membutuhkan PyYAML. Opsi `--reload` tetap tersedia untuk pengembangan.
 
@@ -105,7 +105,7 @@ Tanpa `ALLOW_DEMO_ACCOUNTS=1` (termasuk di produksi) aplikasi tidak membuat akun
 & "$venv\Scripts\python.exe" -m app.cli create-admin --name "Admin" --email admin@domainanda
 ```
 
-Perintah ini menyiapkan skema, menjalankan migrasi, mengisi data referensi, lalu meminta kata sandi dua kali tanpa menampilkannya. Kata sandi tidak pernah diterima lewat argumen sehingga tidak masuk riwayat shell; aturannya sama dengan pendaftaran (minimal 8 karakter, berisi huruf dan angka). Email yang sudah terdaftar ditolak tanpa mengubah kata sandinya.
+Perintah ini menyiapkan skema, menjalankan migrasi, mengisi data referensi, lalu meminta kata sandi dua kali tanpa menampilkannya. Kata sandi tidak pernah diterima lewat argumen sehingga tidak masuk riwayat shell; aturannya sama dengan pendaftaran (minimal 8 karakter, berisi huruf dan angka). Email yang sudah terdaftar ditolak tanpa mengubah kata sandinya. Sebelum meminta kata sandi, perintah memvalidasi konfigurasi runtime yang sama dengan startup server dan menolak berjalan bila konfigurasi tidak valid atau `DATABASE_URL` eksternal tidak terjangkau dengan `ALLOW_DATABASE_FALLBACK=0`; bila fallback SQLite diizinkan, perintah mencetak peringatan ke stderr.
 
 ## Database dan berkas unggahan
 
@@ -177,7 +177,7 @@ Dependensi diuji terhadap basis data advisory lewat `pip-audit` di CI, dan Depen
 
 ### Menjalankan test PostgreSQL
 
-Tiga test di `tests/test_postgres.py` membuktikan boot pertama pada PostgreSQL sungguhan, dan otomatis dilewati bila `KPF_TEST_DATABASE_URL` kosong. Untuk menjalankannya tanpa instalasi permanen di Windows:
+Delapan test di `tests/test_postgres.py` membuktikan boot pertama, migrasi, index, validasi, dan roundtrip pada PostgreSQL sungguhan, dan otomatis dilewati bila `KPF_TEST_DATABASE_URL` kosong. Untuk menjalankannya tanpa instalasi permanen di Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\pg_test.ps1 -Python "D:\Work\virtual\Scripts\python.exe"

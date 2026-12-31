@@ -24,6 +24,7 @@ Aplikasi memvalidasi konfigurasi saat lifespan dimulai dan menolak menyala denga
 | `RATE_LIMIT_ENABLED` | `1` | Penjaga brute-force formulir masuk, pendaftaran, dan rating |
 | `TRUSTED_PROXIES` | IP reverse proxy, dipisah koma | Hanya peer langsung di daftar ini yang header `X-Forwarded-For`-nya dipakai untuk identitas klien |
 | `UPLOAD_DIR` | volume/folder persisten | Foto tidak boleh hilang saat deploy ulang |
+| `FLASH_SECRET` | string acak minimal 32 karakter | Menandatangani cookie flash; wajib di produksi agar tanda tangan tidak dapat ditebak dan sama antar worker |
 
 Di produksi, aplikasi juga menolak start bila `DATABASE_URL` berupa non-SQLite tetapi `APP_ENV` tidak diset eksplisit. Nilai rahasia seperti URL basis data dan kredensial tidak pernah dicetak ke konsol atau log.
 
@@ -85,6 +86,8 @@ Aplikasi tidak membuat akun apa pun saat seed kecuali `ALLOW_DEMO_ACCOUNTS=1`. B
 
 Perintah meminta kata sandi dua kali; kata sandi tidak pernah diterima lewat argumen. Email yang sudah terdaftar ditolak tanpa mengubah kata sandinya. Di produksi, pastikan `DATABASE_URL` dan `APP_ENV` sudah benar sebelum menjalankan perintah ini.
 
+`create-admin` memakai guard yang sama dengan startup server: perintah menolak berjalan dan mencetak `Konfigurasi tidak valid` bila konfigurasi runtime tidak memenuhi aturan produksi, dan menolak berjalan bila `DATABASE_URL` eksternal tidak terjangkau sementara `ALLOW_DATABASE_FALLBACK=0`. Bila fallback SQLite diizinkan, perintah mencetak peringatan ke stderr sebelum meminta kata sandi. Pemeriksaan ini berjalan sebelum prompt sehingga admin tidak pernah dibuat di basis data yang salah.
+
 ## Pencadangan dan pemulihan
 
 Cadangkan **basis data dan `UPLOAD_DIR` bersama-sama** pada titik waktu yang berdekatan. Basis data menyimpan nama berkas foto; memulihkan salah satunya saja dapat menghasilkan foto 404 atau berkas yatim.
@@ -100,7 +103,7 @@ Basis data SQLite berjalan dalam mode WAL, sehingga saat aplikasi aktif ada berk
 & "$venv\Scripts\python.exe" -c "import sqlite3; src=sqlite3.connect('data/app.db'); dst=sqlite3.connect('backup/app-20260101.db'); src.backup(dst); dst.close(); src.close()"
 ```
 
-Salin juga `UPLOAD_DIR` (misalnya dengan `robocopy` atau alat backup volume) pada waktu yang berdekatan.
+Buat folder tujuan lebih dulu karena SQLite tidak membuat folder induk secara otomatis, misalnya `New-Item -ItemType Directory -Force backup`, lalu jalankan perintah di atas. Salin juga `UPLOAD_DIR` (misalnya dengan `robocopy` atau alat backup volume) pada waktu yang berdekatan.
 
 Untuk memulihkan: hentikan aplikasi, letakkan kembali berkas basis data hasil backup, hapus berkas `app.db-wal` dan `app.db-shm` lama agar tidak tercampur dengan snapshot, pulihkan folder unggahan, lalu nyalakan aplikasi dan periksa `/health`. Skema dan migrasi ringan akan diterapkan otomatis bila perlu.
 
@@ -129,6 +132,7 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 | Gejala | Penyebab yang perlu diperiksa | Tindakan |
 |---|---|---|
 | Start gagal dengan `Konfigurasi tidak valid` | Nilai variabel lingkungan tidak memenuhi aturan validasi | Baca daftar masalah pada pesan, perbaiki nilainya, start ulang |
+| Start gagal dengan `Direktori ... tidak dapat ditulis` | `UPLOAD_DIR` atau folder basis data SQLite tidak dapat dibuat/ditulis oleh proses aplikasi | Periksa path, izin tulis user layanan, dan apakah volume sudah terpasang; start ulang |
 | Start gagal karena fallback diblokir | `DATABASE_URL` tidak terjangkau sedangkan `ALLOW_DATABASE_FALLBACK=0` | Periksa jaringan, host, port, dan kredensial basis data; sengaja set `ALLOW_DATABASE_FALLBACK=1` hanya bila memang mau memakai SQLite lokal |
 | Log memperingatkan aplikasi memakai SQLite lokal | `DATABASE_URL` eksternal tidak terjangkau dan fallback diizinkan | Perbaiki koneksi basis data; di produksi pertimbangkan `ALLOW_DATABASE_FALLBACK=0` |
 | Peringatan `TRUSTED_PROXIES kosong` | Reverse proxy tidak dideklarasikan | Isi `TRUSTED_PROXIES` dengan IP peer proxy, lalu start ulang |
@@ -141,9 +145,9 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 ## Daftar periksa sebelum go-live
 
 - [ ] HTTPS aktif di reverse proxy/platform; `COOKIE_SECURE=1`.
-- [ ] `APP_ENV=production`, `DATABASE_URL` benar, `ALLOW_DATABASE_FALLBACK=0`, `ALLOW_DEMO_ACCOUNTS=0`, `RATE_LIMIT_ENABLED=1`.
+- [ ] `APP_ENV=production`, `DATABASE_URL` benar, `ALLOW_DATABASE_FALLBACK=0`, `ALLOW_DEMO_ACCOUNTS=0`, `RATE_LIMIT_ENABLED=1`, `FLASH_SECRET` acak minimal 32 karakter.
 - [ ] `TRUSTED_PROXIES` berisi IP peer proxy yang dikendalikan.
-- [ ] `UPLOAD_DIR` berada di volume persisten dengan izin tulis yang tepat.
+- [ ] `UPLOAD_DIR` dan folder basis data berada di volume persisten dengan izin tulis yang tepat; aplikasi gagal cepat bila direktori tidak dapat ditulis.
 - [ ] Admin pertama dibuat lewat `python -m app.cli create-admin`; akun demo tidak ada.
 - [ ] Backup basis data dan folder unggahan berjalan, dan prosedur pemulihan sudah pernah diuji.
 - [ ] Pemantauan memanggil `/health` dan log dikumpulkan ke luar proses.

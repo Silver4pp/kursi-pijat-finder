@@ -1,0 +1,106 @@
+# Laporan Audit Kesiapan Produksi — kursi-pijat-finder
+
+Tanggal: 2026-12-31
+Branch: `silver4sh-dev`
+Baseline: `a8f61e0`
+Lingkup: kesiapan produksi (konfigurasi, startup, keamanan, operasional, CI, dependensi)
+
+## Ringkasan hasil
+
+Kode aplikasi sudah memiliki pengaman produksi inti: validasi konfigurasi saat
+startup (`app/main.py:75-95`, `app/config.py:80-170`), header keamanan
+(HSTS hanya di produksi, CSP, `X-Frame-Options`, `X-Content-Type-Options`,
+`Referrer-Policy`, `Permissions-Policy` di `app/main.py:130-150`), cookie
+sesi `HttpOnly`/`Secure`/`SameSite`, CSRF, rate limit, validasi path unggahan,
+dan dokumentasi operasional (`docs/OPERATIONS.md`). Dua celah kesiapan
+produksi ditemukan dan diperbaiki dengan TDD; tidak ada blocker keamanan
+autentikasi/rahasia yang terbuka.
+
+| ID | Area | Severity | Temuan | Status |
+|---|---|---|---|---|
+| P-01 | CLI operasional | MEDIUM | `create-admin` tidak memvalidasi konfigurasi runtime dan tetap berjalan saat fallback database diblokir, sehingga admin bisa dibuat di basis data yang salah atau dengan konfigurasi tidak valid | Diperbaiki |
+| P-02 | Startup / filesystem | MEDIUM | `ensure_data_dirs()` hanya membuat direktori; direktori yang ada tetapi tidak dapat ditulis baru gagal saat unggahan atau tulis database pertama | Diperbaiki |
+
+## Metode
+
+- Membaca kode `app/`, test `tests/`, workflow `.github/workflows/ci.yml`,
+  `.env.example`, `README.md`, dan `docs/OPERATIONS.md`.
+- Menjalankan verifikasi lokal: `ruff check .`, `ruff format --check .`,
+  full pytest SQLite dengan coverage, pytest PostgreSQL via
+  `scripts/pg_test.ps1`, pytest E2E Playwright, `pip_audit`, serta smoke test
+  server dengan environment produksi sementara.
+- Memeriksa status tracked files dan artefak lokal yang tidak ikut repositori.
+
+## Temuan yang diperbaiki
+
+### P-01 — `create-admin` bisa berjalan dengan konfigurasi tidak valid atau fallback diblokir (MEDIUM)
+
+- Sebelum perbaikan `app/cli.py::_cmd_create_admin` langsung menyiapkan skema
+  dan meminta kata sandi tanpa memanggil `config.validate_runtime_config()`
+  maupun `fallback_block_reason()`. Jika `DATABASE_URL` produksi salah dan
+  fallback diizinkan, perintah dapat membuat admin di SQLite lokal padahal
+  server produksi memakai basis data lain.
+- Perbaikan: `app/cli.py:86-96` memvalidasi `config.validate_runtime_config(REQUESTED_DATABASE_URL)`,
+  menolak jika `fallback_block_reason(config.ALLOW_DATABASE_FALLBACK)` berisi
+  alasan, dan mencetak `fallback_warning()` ke stderr bila fallback diizinkan.
+  Semua pemeriksaan berjalan sebelum prompt kata sandi.
+- Bukti RED/GREEN ada di
+  `docs/tdd/cli-production-readiness-guards.tdd.md`.
+
+### P-02 — Direktori unggahan/database tidak dapat ditulis tidak terdeteksi saat startup (MEDIUM)
+
+- `ensure_data_dirs()` sebelumnya hanya memanggil `mkdir(parents=True, exist_ok=True)`.
+  Direktori yang sudah ada dengan izin baca saja dianggap sukses, lalu gagal
+  pada unggahan pertama atau penulisan SQLite (WAL).
+- Perbaikan: `app/db.py:251-275` menambah `_ensure_directory_writable(path)`
+  yang membuat direktori lalu mencoba menulis berkas sementara di dalamnya;
+  kegagalan `OSError` diubah menjadi `RuntimeError("Direktori ... tidak dapat ditulis: ...")`.
+  Fungsi ini dipakai untuk `UPLOAD_DIR` dan folder induk database SQLite.
+- Bukti: `tests/test_runtime.py:55`
+  `test_ensure_data_dirs_reports_unwritable_directory`.
+
+## Verifikasi yang dijalankan
+
+| Pemeriksaan | Hasil |
+|---|---|
+| `pytest -q --cov=app --cov-report=term-missing tests` (SQLite) | **334 passed, 8 skipped, 2 deselected**, coverage **100%** (2609 statement, 0 miss) |
+| `scripts/pg_test.ps1 -Python 'D:\Work\virtual\Scripts\python.exe'` | **342 passed, 2 deselected** (PostgreSQL 16.9 port 5433) |
+| `pytest -q -m e2e tests/e2e` | **2 passed** (Playwright Chromium) |
+| `ruff check .` | bersih |
+| `ruff format --check .` | 51 file terformat |
+| `pip_audit -r requirements.txt -r requirements-dev.txt --ignore-vuln CVE-2026-137940` | exit 0 (`No known vulnerabilities found, 1 ignored`) |
+| Smoke test `APP_ENV=production` sementara | `/health` 200 `{"status":"ok","database":"ok"}`; `/admin` dan `/internal` 303 ke `/masuk`; `/`, `/masuk`, `/robots.txt` 200; log seed menyatakan data contoh tidak dibuat |
+| Header keamanan smoke test | `Strict-Transport-Security: max-age=31536000; includeSubDomains`; CSP `default-src 'self'`; `X-Frame-Options: DENY`; `X-Content-Type-Options: nosniff`; `Referrer-Policy: same-origin`; `Permissions-Policy: geolocation=(self), camera=(), microphone=()` |
+
+Perubahan dokumentasi pada laporan ini: `docs/OPERATIONS.md` (baris
+`FLASH_SECRET` di tabel konfigurasi minimum, guard `create-admin`, catatan
+folder `backup/`, baris pemecahan masalah direktori tidak dapat ditulis,
+checklist go-live), `README.md` (jumlah test PostgreSQL, platform pengujian,
+guard `create-admin`), dan angka verifikasi di
+`docs/audit/2026-12-27-build-audit.md`.
+
+## Risiko sisa dan tindak lanjut
+
+- **Pillow CVE-2026-137940** masih di-ignore di CI
+  (`.github/workflows/ci.yml:38-46`) karena belum ada rilis perbaikan; aplikasi
+  tidak memakai `ImageMath` dan menolak unggahan TIFF. Hapus ignore setelah
+  Pillow merilis perbaikan.
+- **Rate limiter in-process**: hanya akurat untuk satu worker; sudah
+  didokumentasikan di README dan `docs/OPERATIONS.md`.
+- **Kebijakan tile OpenStreetMap** dan penggantian data contoh dengan data
+  terverifikasi tetap tugas operator sebelum go-live; tercantum di checklist.
+- **Verifikasi lingkungan target** (TLS/reverse proxy nyata, backup/restore
+  yang diuji operator) belum dilakukan di sini; langkahnya ada di
+  `docs/OPERATIONS.md`.
+- **By-design dipertahankan**: filter private-only, staf melihat foto internal
+  lewat `serve_photo`, cookie CSRF tidak dirotasi saat logout, venue tetap
+  menampilkan spot `tidak_ada`, `delete_rating` tanpa cek placement, penutupan
+  penempatan dengan `effective_to` masa depan, dan 404 HTML hanya untuk `GET`
+  dengan `Accept: text/html`.
+
+## Commit
+
+| Commit | Isi |
+|---|---|
+| `b0681a1` | Test RED guard CLI dan direktori tidak dapat ditulis |
+| `a7f6dac` | Implementasi guard `create-admin` dan probe direktori tulis |
