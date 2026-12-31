@@ -91,11 +91,14 @@ guard `create-admin`), dan angka verifikasi di
   terverifikasi tetap tugas operator sebelum go-live; tercantum di checklist.
 - **Verifikasi lingkungan target** (TLS/reverse proxy nyata, backup/restore
   yang diuji operator) belum dilakukan di sini; langkahnya ada di
-  `docs/OPERATIONS.md`. Perintah `python -m app.backup` dan template
-  `.env.production.example` sudah tersedia dan teruji di SQLite/mock
-  PostgreSQL (`docs/tdd/backup-restore-and-production-template.tdd.md`), tetapi
-  uji dengan `pg_dump`/`pg_restore` sungguhan tetap perlu dilakukan operator di
-  server target.
+  `docs/OPERATIONS.md`. Perintah `python -m app.backup`, template
+  `.env.production.example`
+  (`docs/tdd/backup-restore-and-production-template.tdd.md`), dan smoke test
+  `python -m app.verify_deploy`
+  (`docs/tdd/deploy-verification-script.tdd.md`) sudah tersedia dan teruji;
+  keduanya memakai mock/HTTP lokal di CI. Uji dengan `pg_dump`/`pg_restore`
+  sungguhan dan `verify_deploy` terhadap URL HTTPS target tetap perlu
+  dijalankan operator di server target.
 - **By-design dipertahankan**: filter private-only, staf melihat foto internal
   lewat `serve_photo`, cookie CSRF tidak dirotasi saat logout, venue tetap
   menampilkan spot `tidak_ada`, `delete_rating` tanpa cek placement, penutupan

@@ -214,6 +214,8 @@ Pencadangan basis data dan folder unggahan dapat dilakukan dengan perintah bawaa
 
 Perintah `backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment, membuat snapshot konsisten (SQLite memakai API backup, PostgreSQL memakai `pg_dump`), menyalin folder unggahan bila ada, dan menulis `manifest.json`. `restore` menolak menimpa data tanpa `--force`; hentikan aplikasi sebelum memulihkan.
 
+Smoke test pascadeploy tersedia lewat `python -m app.verify_deploy https://domainanda` (memeriksa `/health`, halaman publik, redirect halaman privat, `robots.txt`, header keamanan, dan HSTS; tambahkan `--allow-http` hanya untuk uji lokal).
+
 ## Batasan
 
 Aplikasi ini ditujukan untuk pengujian lokal, **belum siap dibuka ke publik**. Akun contoh hanya dibuat dengan `ALLOW_DEMO_ACCOUNTS=1`; tanpa flag itu aplikasi berjalan tanpa akun sama sekali (buat admin pertama lewat `python -m app.cli create-admin`, lihat bagian Membuat admin pertama). Sebelum menerapkan aplikasi secara daring, siapkan autentikasi dan konfigurasi produksi, HTTPS dan cookie aman (`COOKIE_SECURE=1`), pencadangan, penyimpanan foto, serta tinjau keamanan dan kebijakan penyedia tile peta. Pembatas laju berjalan di memori proses tunggal; untuk banyak worker perlu penyimpanan bersama.

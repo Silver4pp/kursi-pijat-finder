@@ -52,7 +52,17 @@ Periksa kesehatan setelah start dan setelah deploy:
 Invoke-RestMethod http://127.0.0.1:8001/health
 ```
 
-Jika `/health` mengembalikan HTTP 500, periksa koneksi basis data dari mesin yang sama dan log aplikasi. Pemeriksaan ringan seusai deploy:
+Jika `/health` mengembalikan HTTP 500, periksa koneksi basis data dari mesin yang sama dan log aplikasi. Untuk smoke test pascadeploy yang otomatis, jalankan:
+
+```powershell
+& "$venv\Scripts\python.exe" -m app.verify_deploy https://domainanda
+# Uji lokal tanpa TLS:
+& "$venv\Scripts\python.exe" -m app.verify_deploy http://127.0.0.1:8001 --allow-http
+```
+
+Perintah itu memeriksa `/health` (200, JSON `status`/`database` bernilai `ok`), `/` dan `/masuk` (200 dan tidak kosong), `/robots.txt` (`Disallow` untuk `/internal`, `/admin`, `/nilai`, `/akun`, `/photos`), redirect `303` ke `/masuk` untuk `/admin` dan `/internal`, header keamanan di `/` (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, CSP lengkap), `Cache-Control: no-store` pada `/admin`, serta HSTS bila target HTTPS. Target HTTP ditolak kecuali `--allow-http` diberikan; skrip keluar dengan kode 1 bila ada pemeriksaan gagal. HSTS hanya muncul bila `APP_ENV=production` dan target diakses lewat HTTPS.
+
+Pemeriksaan manual seusai deploy:
 
 1. `GET /health` mengembalikan 200.
 2. `GET /` menampilkan halaman utama, `GET /masuk` menampilkan formulir masuk.
@@ -146,6 +156,7 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 - [ ] HTTPS aktif di reverse proxy/platform; `COOKIE_SECURE=1`.
 - [ ] `APP_ENV=production`, `DATABASE_URL` benar, `ALLOW_DATABASE_FALLBACK=0`, `ALLOW_DEMO_ACCOUNTS=0`, `RATE_LIMIT_ENABLED=1`, `FLASH_SECRET` acak minimal 32 karakter (lihat `.env.production.example`).
 - [ ] `python -m app.backup backup` berjalan dan `restore` dari salinannya sudah diuji pada data uji.
+- [ ] `python -m app.verify_deploy https://domainanda` lulus semua pemeriksaan setelah deploy.
 - [ ] `TRUSTED_PROXIES` berisi IP peer proxy yang dikendalikan.
 - [ ] `UPLOAD_DIR` dan folder basis data berada di volume persisten dengan izin tulis yang tepat; aplikasi gagal cepat bila direktori tidak dapat ditulis.
 - [ ] Admin pertama dibuat lewat `python -m app.cli create-admin`; akun demo tidak ada.
