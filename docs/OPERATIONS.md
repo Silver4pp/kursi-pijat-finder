@@ -28,6 +28,8 @@ Aplikasi memvalidasi konfigurasi saat lifespan dimulai dan menolak menyala denga
 
 Di produksi, aplikasi juga menolak start bila `DATABASE_URL` berupa non-SQLite tetapi `APP_ENV` tidak diset eksplisit. Nilai rahasia seperti URL basis data dan kredensial tidak pernah dicetak ke konsol atau log.
 
+Template `.env.production.example` di akar repositori memuat daftar variabel yang sama dengan nilai aman produksi. Aplikasi tidak membaca berkas `.env`, jadi salin nilainya ke environment layanan dan isi `FLASH_SECRET` dengan string acak minimal 32 karakter, misalnya dari `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+
 Terminasi HTTPS (TLS) dilakukan di reverse proxy atau platform hosting. Atur `TRUSTED_PROXIES` ke alamat IP peer langsung reverse proxy; jangan isi dengan alamat klien. Bila proxy meneruskan `X-Forwarded-For`, isi alamat IP proxy yang benar-benar Anda kendalikan.
 
 ## Menjalankan, memeriksa kesehatan, dan smoke test
@@ -92,30 +94,27 @@ Perintah meminta kata sandi dua kali; kata sandi tidak pernah diterima lewat arg
 
 Cadangkan **basis data dan `UPLOAD_DIR` bersama-sama** pada titik waktu yang berdekatan. Basis data menyimpan nama berkas foto; memulihkan salah satunya saja dapat menghasilkan foto 404 atau berkas yatim.
 
-### SQLite
-
-Basis data SQLite berjalan dalam mode WAL, sehingga saat aplikasi aktif ada berkas `app.db`, `app.db-wal`, dan `app.db-shm`. Pilihan aman:
-
-- Hentikan aplikasi, lalu salin berkas basis data (`app.db`, dan `app.db-wal` bila masih ada) serta folder unggahan.
-- Atau saat aplikasi berjalan, gunakan API backup SQLite agar snapshot konsisten:
+Modul `app.backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment yang sama dengan aplikasi, lalu membuat folder backup bertanda waktu berisi snapshot basis data, salinan folder unggahan (bila ada), dan `manifest.json`. Kredensial basis data tidak pernah ditampilkan di output atau argumen perintah.
 
 ```powershell
-& "$venv\Scripts\python.exe" -c "import sqlite3; src=sqlite3.connect('data/app.db'); dst=sqlite3.connect('backup/app-20260101.db'); src.backup(dst); dst.close(); src.close()"
+# Backup (default ke folder backup/ di akar proyek)
+& "$venv\Scripts\python.exe" -m app.backup backup
+# Atau ke folder lain
+& "$venv\Scripts\python.exe" -m app.backup backup --output-dir D:\backups\kpf
+
+# Restore; tanpa --force perintah menolak menimpa data yang sudah ada
+& "$venv\Scripts\python.exe" -m app.backup restore backup\kpf-20260101-120000 --force
 ```
 
-Buat folder tujuan lebih dulu karena SQLite tidak membuat folder induk secara otomatis, misalnya `New-Item -ItemType Directory -Force backup`, lalu jalankan perintah di atas. Salin juga `UPLOAD_DIR` (misalnya dengan `robocopy` atau alat backup volume) pada waktu yang berdekatan.
+Catatan:
 
-Untuk memulihkan: hentikan aplikasi, letakkan kembali berkas basis data hasil backup, hapus berkas `app.db-wal` dan `app.db-shm` lama agar tidak tercampur dengan snapshot, pulihkan folder unggahan, lalu nyalakan aplikasi dan periksa `/health`. Skema dan migrasi ringan akan diterapkan otomatis bila perlu.
-
-### PostgreSQL/Supabase
-
-Gunakan `pg_dump` dengan connection string biasa (`postgresql://...`), bukan skema SQLAlchemy `postgresql+psycopg://`:
-
-```powershell
-pg_dump --format=custom --file=backup/kpf-20260101.dump "postgresql://USER:PASSWORD@HOST:5432/DATABASE"
-```
-
-Untuk memulihkan, hentikan aplikasi, pulihkan dump ke basis data target dengan `pg_restore`, pulihkan juga folder unggahan, lalu jalankan aplikasi dan periksa `/health`. Aplikasi tidak menyediakan migrasi balik (*down migration*); bila rollback kode membutuhkan skema lama, pulihkan backup basis data yang sesuai.
+- **Hentikan aplikasi sebelum restore.** Snapshot SQLite diambil memakai API backup SQLite (konsisten meski aplikasi berjalan dalam mode WAL), tetapi salinan folder unggahan tidak atomik terhadap penulisan baru. Untuk jaminan penuh, hentikan aplikasi juga saat backup atau jalankan backup di jendela pemeliharaan.
+- Backup SQLite menghasilkan `database.sqlite3`. Restore mengganti berkas SQLite dan menghapus `app.db-wal`/`app.db-shm` lama agar tidak tercampur dengan snapshot. Snapshot PostgreSQL memakai `pg_dump --format=custom` menjadi `database.dump` dan dipulihkan dengan `pg_restore --clean --if-exists`; `pg_dump`/`pg_restore` harus terpasang di `PATH` dengan versi mayor yang cocok dengan server.
+- Untuk PostgreSQL, URL `postgresql://` maupun `postgresql+psycopg://` diterima. Kredensial diteruskan ke alat PostgreSQL lewat variabel lingkungan `PG*`, bukan argumen perintah.
+- Folder backup tidak boleh berada di dalam `UPLOAD_DIR`; perintah akan menolak untuk menghindari salinan rekursif.
+- `restore` menolak folder backup yang manifestnya rusak atau jenis basis datanya berbeda dengan `DATABASE_URL` saat ini. Setelah restore, nyalakan aplikasi dan periksa `/health`; skema dan migrasi ringan diterapkan otomatis bila perlu.
+- Aplikasi tidak menyediakan migrasi balik (*down migration*); bila rollback kode membutuhkan skema lama, pulihkan backup basis data yang sesuai.
+- Uji prosedur backup dan restore ini di lingkungan target sebelum go-live, termasuk memastikan folder cadangan berada di luar server atau volume yang ikut rusak.
 
 ## Upgrade dan rollback
 
@@ -145,11 +144,11 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 ## Daftar periksa sebelum go-live
 
 - [ ] HTTPS aktif di reverse proxy/platform; `COOKIE_SECURE=1`.
-- [ ] `APP_ENV=production`, `DATABASE_URL` benar, `ALLOW_DATABASE_FALLBACK=0`, `ALLOW_DEMO_ACCOUNTS=0`, `RATE_LIMIT_ENABLED=1`, `FLASH_SECRET` acak minimal 32 karakter.
+- [ ] `APP_ENV=production`, `DATABASE_URL` benar, `ALLOW_DATABASE_FALLBACK=0`, `ALLOW_DEMO_ACCOUNTS=0`, `RATE_LIMIT_ENABLED=1`, `FLASH_SECRET` acak minimal 32 karakter (lihat `.env.production.example`).
+- [ ] `python -m app.backup backup` berjalan dan `restore` dari salinannya sudah diuji pada data uji.
 - [ ] `TRUSTED_PROXIES` berisi IP peer proxy yang dikendalikan.
 - [ ] `UPLOAD_DIR` dan folder basis data berada di volume persisten dengan izin tulis yang tepat; aplikasi gagal cepat bila direktori tidak dapat ditulis.
 - [ ] Admin pertama dibuat lewat `python -m app.cli create-admin`; akun demo tidak ada.
-- [ ] Backup basis data dan folder unggahan berjalan, dan prosedur pemulihan sudah pernah diuji.
 - [ ] Pemantauan memanggil `/health` dan log dikumpulkan ke luar proses.
 - [ ] Hanya satu worker aplikasi yang berjalan (pembatas laju masih in-memory).
 - [ ] Data contoh sudah diganti data terverifikasi, dan kebijakan penyedia tile peta ditinjau.

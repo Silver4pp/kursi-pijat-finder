@@ -16,9 +16,11 @@ env/
 .env
 .env.*
 !.env.example
+!.env.production.example
 
 # Local databases and uploaded files
 data/
+backup/
 *.db
 *.db-*
 *.sqlite

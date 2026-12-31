@@ -1,0 +1,363 @@
+"""Operator backup and restore for SQLite/PostgreSQL plus uploaded photos."""
+
+import contextlib
+import json
+import runpy
+import sqlite3
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from app import backup as kpf_backup
+
+
+def _create_sqlite_db(path: Path, names: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE items (name TEXT NOT NULL)")
+        conn.executemany("INSERT INTO items (name) VALUES (?)", [(name,) for name in names])
+        conn.commit()
+
+
+def _sqlite_names(path: Path) -> list[str]:
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        return [row[0] for row in conn.execute("SELECT name FROM items ORDER BY name")]
+
+
+def test_sqlite_backup_and_restore_roundtrip_with_uploads(tmp_path):
+    db_path = tmp_path / "data" / "app.db"
+    uploads = tmp_path / "data" / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir(parents=True)
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {
+        "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
+        "UPLOAD_DIR": str(uploads),
+    }
+
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    assert destination.parent == tmp_path / "backup"
+    assert (destination / "database.sqlite3").is_file()
+    assert (destination / "uploads" / "foto.jpg").read_bytes() == b"foto-lama"
+    manifest_text = (destination / "manifest.json").read_text(encoding="utf-8")
+    manifest = json.loads(manifest_text)
+    assert manifest["format"] == 1
+    assert manifest["database"] == "sqlite"
+    assert manifest["uploads_included"] is True
+    assert "DATABASE_URL" not in manifest_text
+    assert "foto.jpg" not in manifest_text
+
+    _create_sqlite_db_extra(db_path, "berubah")
+    (uploads / "foto.jpg").unlink()
+    (uploads / "foto-baru.jpg").write_bytes(b"baru")
+    (db_path.parent / "app.db-wal").write_text("stale", encoding="utf-8")
+    (db_path.parent / "app.db-shm").write_text("stale", encoding="utf-8")
+
+    with pytest.raises(kpf_backup.BackupError, match="sudah berisi data"):
+        kpf_backup.restore(destination, env, force=False)
+
+    kpf_backup.restore(destination, env, force=True)
+
+    assert _sqlite_names(db_path) == ["jalan"]
+    assert (uploads / "foto.jpg").read_bytes() == b"foto-lama"
+    assert not (uploads / "foto-baru.jpg").exists()
+    assert not (db_path.parent / "app.db-wal").exists()
+    assert not (db_path.parent / "app.db-shm").exists()
+
+
+def _create_sqlite_db_extra(path: Path, name: str) -> None:
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("INSERT INTO items (name) VALUES (?)", (name,))
+        conn.commit()
+
+
+def test_backup_includes_no_uploads_directory_when_missing(tmp_path):
+    db_path = tmp_path / "app.db"
+    _create_sqlite_db(db_path, ["jalan"])
+    env = {
+        "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
+        "UPLOAD_DIR": str(tmp_path / "tidak-ada"),
+    }
+
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["uploads_included"] is False
+    assert not (destination / "uploads").exists()
+
+
+def test_backup_removes_partial_directory_and_never_prints_database_url(tmp_path):
+    env = {
+        "DATABASE_URL": f"sqlite:///{(tmp_path / 'hilang.db').as_posix()}",
+        "UPLOAD_DIR": str(tmp_path / "uploads"),
+    }
+
+    with pytest.raises(kpf_backup.BackupError, match="tidak ditemukan"):
+        kpf_backup.backup(tmp_path / "backup", env)
+
+    assert list((tmp_path / "backup").iterdir()) == []
+
+
+def test_database_url_and_upload_dir_defaults(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("UPLOAD_DIR", raising=False)
+
+    assert kpf_backup.database_url_from_env() == kpf_backup.DEFAULT_DATABASE_URL
+    assert kpf_backup.upload_dir_from_env() == (kpf_backup.DATA_DIR / "uploads").resolve()
+
+    monkeypatch.setenv("DATABASE_URL", " sqlite:///custom.db ")
+    monkeypatch.setenv("UPLOAD_DIR", str(Path.cwd() / "custom-uploads"))
+    assert kpf_backup.database_url_from_env() == "sqlite:///custom.db"
+    assert kpf_backup.upload_dir_from_env() == (Path.cwd() / "custom-uploads").resolve()
+
+
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("sqlite:///:memory:", "in-memory"),
+        ("mysql://user:pass@localhost/db", "SQLite atau PostgreSQL"),
+    ],
+)
+def test_backup_rejects_memory_sqlite_and_unknown_schemes(tmp_path, url, message):
+    env = {"DATABASE_URL": url, "UPLOAD_DIR": str(tmp_path / "uploads")}
+
+    with pytest.raises(kpf_backup.BackupError, match=message):
+        kpf_backup.backup(tmp_path / "backup", env)
+
+    assert not (tmp_path / "backup").exists()
+
+
+def test_postgres_url_parsing_maps_credentials_to_libpq_env_and_hides_password(tmp_path):
+    env = kpf_backup._postgres_env(
+        "postgresql+psycopg://user:p%40ss@db.example.com:6543/kpf?sslmode=require"
+    )
+
+    assert env["PGHOST"] == "db.example.com"
+    assert env["PGPORT"] == "6543"
+    assert env["PGDATABASE"] == "kpf"
+    assert env["PGUSER"] == "user"
+    assert env["PGPASSWORD"] == "p@ss"
+    assert env["PGSSLMODE"] == "require"
+
+    minimal = kpf_backup._postgres_env("postgresql://db.example.com/kpf")
+    assert minimal == {"PGHOST": "db.example.com", "PGPORT": "5432", "PGDATABASE": "kpf"}
+
+    with pytest.raises(kpf_backup.BackupError, match="nama database"):
+        kpf_backup._postgres_env("postgresql://db.example.com/")
+    with pytest.raises(kpf_backup.BackupError, match="host"):
+        kpf_backup._postgres_env("postgresql:///kpf")
+
+
+def test_postgres_backup_and_restore_use_tools_without_url_in_argv(tmp_path, monkeypatch):
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(command, env, capture_output, text, check):
+        calls.append((command, env))
+        if command[0] == "pg_dump":
+            Path(command[command.index("--file") + 1]).write_text("dump", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(kpf_backup.subprocess, "run", fake_run)
+    url = "postgresql://user:rahasia@db.example.com:6543/kpf?sslmode=require"
+    env = {"DATABASE_URL": url, "UPLOAD_DIR": str(tmp_path / "uploads")}
+
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    dump_command, dump_env = calls[0]
+    assert dump_command[:4] == ["pg_dump", "--format=custom", "--no-owner", "--file"]
+    assert not any("rahasia" in arg or "postgresql://" in arg for arg in dump_command)
+    assert dump_env["PGPASSWORD"] == "rahasia"
+    assert (destination / "database.dump").read_text(encoding="utf-8") == "dump"
+    manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["database"] == "postgresql"
+    assert manifest["uploads_included"] is False
+
+    with pytest.raises(kpf_backup.BackupError, match="--force"):
+        kpf_backup.restore(destination, env, force=False)
+    assert len(calls) == 1
+
+    kpf_backup.restore(destination, env, force=True)
+
+    restore_command, restore_env = calls[1]
+    assert restore_command[:5] == [
+        "pg_restore",
+        "--clean",
+        "--if-exists",
+        "--no-owner",
+        "--exit-on-error",
+    ]
+    assert not any("rahasia" in arg or "postgresql://" in arg for arg in restore_command)
+    assert restore_env["PGPASSWORD"] == "rahasia"
+
+
+def test_tool_failures_are_reported_without_crashing(tmp_path, monkeypatch):
+    def missing(command, **kwargs):
+        raise FileNotFoundError(command[0])
+
+    monkeypatch.setattr(kpf_backup.subprocess, "run", missing)
+    env = {
+        "DATABASE_URL": "postgresql://u:p@db.example.com/kpf",
+        "UPLOAD_DIR": str(tmp_path / "uploads"),
+    }
+
+    with pytest.raises(kpf_backup.BackupError, match="tidak ditemukan"):
+        kpf_backup.backup(tmp_path / "backup", env)
+
+    def failed(command, **kwargs):
+        return subprocess.CompletedProcess(command, 1, "", "koneksi ditolak\n")
+
+    monkeypatch.setattr(kpf_backup.subprocess, "run", failed)
+    with pytest.raises(kpf_backup.BackupError, match="koneksi ditolak"):
+        kpf_backup.backup(tmp_path / "backup", env)
+
+
+def test_restore_rejects_mismatched_backup_and_bad_manifest(tmp_path):
+    destination = tmp_path / "backup"
+    destination.mkdir()
+    (destination / "manifest.json").write_text("bukan json", encoding="utf-8")
+    env = {
+        "DATABASE_URL": f"sqlite:///{(tmp_path / 'app.db').as_posix()}",
+        "UPLOAD_DIR": str(tmp_path),
+    }
+
+    with pytest.raises(kpf_backup.BackupError, match="Manifest"):
+        kpf_backup.restore(destination, env, force=True)
+
+    (destination / "manifest.json").write_text(
+        json.dumps({"format": 2, "database": "sqlite", "uploads_included": False}),
+        encoding="utf-8",
+    )
+    with pytest.raises(kpf_backup.BackupError, match="tidak dikenali"):
+        kpf_backup.restore(destination, env, force=True)
+
+    (destination / "manifest.json").write_text(
+        json.dumps({"format": 1, "database": "postgresql", "uploads_included": False}),
+        encoding="utf-8",
+    )
+    with pytest.raises(kpf_backup.BackupError, match="bukan sqlite"):
+        kpf_backup.restore(destination, env, force=True)
+
+    (destination / "manifest.json").write_text(
+        json.dumps({"format": 1, "database": "sqlite", "uploads_included": False}),
+        encoding="utf-8",
+    )
+    with pytest.raises(kpf_backup.BackupError, match="tidak ditemukan"):
+        kpf_backup.restore(destination, env, force=True)
+
+
+def test_main_cli_reports_backup_restore_and_errors(tmp_path, monkeypatch, capsys):
+    db_path = tmp_path / "app.db"
+    _create_sqlite_db(db_path, ["jalan"])
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path.as_posix()}")
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+
+    out_dir = tmp_path / "backup"
+    assert kpf_backup.main(["backup", "--output-dir", str(out_dir)]) == 0
+    created = next(out_dir.iterdir())
+    assert "Backup tersimpan di" in capsys.readouterr().out
+
+    assert kpf_backup.main(["restore", str(created)]) == 1
+    assert "Kesalahan:" in capsys.readouterr().err
+
+    assert kpf_backup.main(["restore", str(created), "--force"]) == 0
+    assert "Restore selesai dari" in capsys.readouterr().out
+
+
+def test_url_parsers_reject_unsupported_forms(tmp_path):
+    env = {"DATABASE_URL": "sqlite+pysqlite:///app.db", "UPLOAD_DIR": str(tmp_path)}
+    with pytest.raises(kpf_backup.BackupError, match="sqlite:///path"):
+        kpf_backup.backup(tmp_path / "backup", env)
+
+    with pytest.raises(kpf_backup.BackupError, match="skema postgresql://"):
+        kpf_backup._postgres_env("mysql://user:pass@localhost/kpf")
+
+
+def test_corrupt_sqlite_file_is_reported_and_partial_backup_removed(tmp_path):
+    db_path = tmp_path / "app.db"
+    db_path.write_bytes(b"bukan database sqlite")
+    env = {
+        "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
+        "UPLOAD_DIR": str(tmp_path / "uploads"),
+    }
+
+    with pytest.raises(kpf_backup.BackupError, match="Gagal mencadangkan SQLite"):
+        kpf_backup.backup(tmp_path / "backup", env)
+
+    assert list((tmp_path / "backup").iterdir()) == []
+
+
+def test_backup_refuses_a_destination_that_already_exists(tmp_path, monkeypatch):
+    class FixedDateTime:
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+
+    monkeypatch.setattr(kpf_backup, "datetime", FixedDateTime)
+    db_path = tmp_path / "app.db"
+    _create_sqlite_db(db_path, ["jalan"])
+    output_dir = tmp_path / "backup"
+    (output_dir / "kpf-20260102-030405").mkdir(parents=True)
+    env = {
+        "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
+        "UPLOAD_DIR": str(tmp_path / "uploads"),
+    }
+
+    with pytest.raises(kpf_backup.BackupError, match="sudah ada"):
+        kpf_backup.backup(output_dir, env)
+
+
+def test_restore_cleans_temp_file_and_reports_replace_failure(tmp_path, monkeypatch):
+    db_path = tmp_path / "app.db"
+    _create_sqlite_db(db_path, ["jalan"])
+    env = {
+        "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
+        "UPLOAD_DIR": str(tmp_path / "uploads"),
+    }
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+    temp = db_path.with_name("app.db.restore-tmp")
+
+    def fail_replace(src, dst):
+        raise OSError("disk penuh")
+
+    monkeypatch.setattr(kpf_backup.os, "replace", fail_replace)
+    with pytest.raises(kpf_backup.BackupError, match="Gagal memulihkan berkas"):
+        kpf_backup.restore(destination, env, force=True)
+
+    assert not temp.exists()
+    assert _sqlite_names(db_path) == ["jalan"]
+
+
+def test_backup_refuses_output_directory_inside_uploads(tmp_path):
+    db_path = tmp_path / "app.db"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+
+    with pytest.raises(kpf_backup.BackupError, match="di dalam folder unggahan"):
+        kpf_backup.backup(uploads / "backup", env)
+
+    assert not (uploads / "backup").exists()
+
+
+def test_backup_module_entrypoint_exits_with_status(tmp_path, monkeypatch):
+    db_path = tmp_path / "app.db"
+    _create_sqlite_db(db_path, ["jalan"])
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path.as_posix()}")
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["python -m app.backup", "backup", "--output-dir", str(tmp_path / "backup")],
+    )
+
+    with (
+        pytest.warns(RuntimeWarning, match="found in sys.modules"),
+        pytest.raises(SystemExit) as excinfo,
+    ):
+        runpy.run_module("app.backup", run_name="__main__")
+    assert excinfo.value.code == 0

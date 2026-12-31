@@ -143,7 +143,7 @@ Variabel lingkungan yang dikenali aplikasi:
 | `HOST` | `127.0.0.1` | Alamat ikat saat dijalankan lewat `python app/main.py` |
 | `PORT` | `8001` | Port ikat saat dijalankan lewat `python app/main.py` |
 
-Tabel di atas adalah daftar lengkap variabel yang dikenali aplikasi. Ekspor variabelnya di shell atau di environment layanan; berkas `.env` diabaikan oleh `.gitignore` dan aplikasi tidak memuatnya sendiri. `.env.example` menyediakan daftar variabel yang sama dengan nilai contoh yang aman untuk dijadikan acuan.
+Tabel di atas adalah daftar lengkap variabel yang dikenali aplikasi. Ekspor variabelnya di shell atau di environment layanan; berkas `.env` diabaikan oleh `.gitignore` dan aplikasi tidak memuatnya sendiri. `.env.example` menyediakan daftar variabel yang sama dengan nilai contoh yang aman untuk dijadikan acuan. Untuk produksi, `.env.production.example` berisi daftar yang sama dengan nilai aman produksi dan penanda `FLASH_SECRET` yang wajib diisi.
 
 Pembatas laju disimpan di memori proses; jalankan satu proses Uvicorn atau pasang penyimpanan bersama bila menjalankan banyak worker. Log akses Uvicorn menyaring permintaan aset di `/static/*` supaya konsol hanya menampilkan permintaan halaman dan API. Sesi login kedaluwarsa dan subjek anonim yang tidak aktif lebih dari setahun dibersihkan otomatis saat aplikasi dimulai, begitu juga foto usulan yang melewati `STAGED_PHOTO_TTL_DAYS`.
 
@@ -204,6 +204,15 @@ Fixture `tests/e2e/conftest.py` menjalankan Uvicorn sungguhan di subprocess deng
 ## Operasional
 
 Panduan untuk operator tersedia di [docs/OPERATIONS.md](docs/OPERATIONS.md): konfigurasi produksi minimum, health check (`GET /health`), log startup, pembersihan otomatis, pencadangan dan pemulihan SQLite/PostgreSQL, upgrade/rollback, serta pemecahan masalah.
+
+Pencadangan basis data dan folder unggahan dapat dilakukan dengan perintah bawaan:
+
+```powershell
+& "$venv\Scripts\python.exe" -m app.backup backup
+& "$venv\Scripts\python.exe" -m app.backup restore backup\kpf-20260101-120000 --force
+```
+
+Perintah `backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment, membuat snapshot konsisten (SQLite memakai API backup, PostgreSQL memakai `pg_dump`), menyalin folder unggahan bila ada, dan menulis `manifest.json`. `restore` menolak menimpa data tanpa `--force`; hentikan aplikasi sebelum memulihkan.
 
 ## Batasan
 
