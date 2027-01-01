@@ -12,6 +12,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -29,6 +30,8 @@ MANIFEST_NAME = "manifest.json"
 SQLITE_BACKUP_NAME = "database.sqlite3"
 POSTGRES_BACKUP_NAME = "database.dump"
 UPLOADS_BACKUP_NAME = "uploads"
+BACKUP_DIR_PATTERN = re.compile(r"^kpf-\d{8}-\d{6}$")
+DEFAULT_KEEP_BACKUPS = 7
 
 
 class BackupError(Exception):
@@ -246,6 +249,35 @@ def restore(backup_dir: Path, env: Mapping[str, str], *, force: bool) -> None:
         raise BackupError(f"Gagal memulihkan berkas: {exc}") from exc
 
 
+def _is_backup_directory(path: Path) -> bool:
+    return (
+        path.is_dir()
+        and BACKUP_DIR_PATTERN.fullmatch(path.name) is not None
+        and (path / MANIFEST_NAME).is_file()
+    )
+
+
+def prune(output_dir: Path, *, keep: int) -> list[Path]:
+    """Delete older timestamped backups while keeping the newest ``keep`` ones."""
+    if keep < 1:
+        raise BackupError("--keep minimal 1.")
+    if not output_dir.is_dir():
+        return []
+    backups = sorted(
+        (path for path in output_dir.iterdir() if _is_backup_directory(path)),
+        key=lambda path: path.name,
+    )
+    doomed = backups[:-keep] if len(backups) > keep else []
+    removed: list[Path] = []
+    for path in doomed:
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            raise BackupError(f"Gagal menghapus backup {path}: {exc}") from exc
+        removed.append(path)
+    return removed
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.backup",
@@ -266,6 +298,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Izinkan menimpa database/folder unggahan yang sudah ada",
     )
+    prune_parser = subparsers.add_parser("prune", help="Hapus backup lama")
+    prune_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help="Folder yang berisi backup (bawaan: backup/)",
+    )
+    prune_parser.add_argument(
+        "--keep",
+        type=int,
+        default=DEFAULT_KEEP_BACKUPS,
+        help=f"Jumlah backup terbaru yang dipertahankan (bawaan: {DEFAULT_KEEP_BACKUPS})",
+    )
     return parser
 
 
@@ -275,6 +320,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backup":
             destination = backup(args.output_dir, os.environ)
             print(f"Backup tersimpan di {destination}")
+        elif args.command == "prune":
+            removed = prune(args.output_dir, keep=args.keep)
+            print(f"{len(removed)} backup lama dihapus dari {args.output_dir}")
         else:
             restore(args.backup_dir, os.environ, force=args.force)
             print(f"Restore selesai dari {args.backup_dir}")
