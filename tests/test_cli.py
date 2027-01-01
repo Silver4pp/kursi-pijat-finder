@@ -211,6 +211,74 @@ def test_create_admin_rejects_oversized_name_or_email(capsys):
     assert "Nama atau email terlalu panjang." in output.err
 
 
+def test_cleanup_runs_purges_and_reports_counts(monkeypatch, capsys):
+    calls: list[object] = []
+    monkeypatch.setattr(cli, "ensure_data_dirs", lambda: calls.append("dirs"))
+    monkeypatch.setattr(cli, "run_migrations", lambda: calls.append("migrations"))
+    monkeypatch.setattr(
+        cli.Base.metadata,
+        "create_all",
+        lambda bind: calls.append("create_all"),
+    )
+    monkeypatch.setattr(
+        cli.services,
+        "purge_expired_auth_records",
+        lambda db: calls.append("auth") or 4,
+    )
+    monkeypatch.setattr(
+        cli.services,
+        "purge_stale_staged_photos",
+        lambda db, ttl: calls.append(("photos", ttl)) or 2,
+    )
+    monkeypatch.setattr(cli.config, "STAGED_PHOTO_TTL_DAYS", 45)
+
+    code = cli.main(["cleanup"])
+
+    assert code == 0
+    assert calls == ["dirs", "create_all", "migrations", "auth", ("photos", 45)]
+    out = capsys.readouterr().out
+    assert "4 sesi/subjek anonim" in out
+    assert "2 foto usulan" in out
+
+
+def test_cleanup_refuses_invalid_runtime_config(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli.config,
+        "validate_runtime_config",
+        lambda url: ["COOKIE_SECURE must be 1 in production"],
+    )
+    monkeypatch.setattr(
+        cli,
+        "ensure_data_dirs",
+        lambda: pytest.fail("cleanup must not touch the database on invalid config"),
+    )
+
+    code = cli.main(["cleanup"])
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "Konfigurasi tidak valid" in err
+    assert "COOKIE_SECURE must be 1 in production" in err
+
+
+def test_cleanup_refuses_blocked_database_fallback(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli,
+        "fallback_block_reason",
+        lambda allow: "Database eksternal tidak dapat dihubungi dan ALLOW_DATABASE_FALLBACK=0.",
+    )
+    monkeypatch.setattr(
+        cli,
+        "ensure_data_dirs",
+        lambda: pytest.fail("cleanup must not touch the database when fallback is blocked"),
+    )
+
+    code = cli.main(["cleanup"])
+
+    assert code == 1
+    assert "ALLOW_DATABASE_FALLBACK=0" in capsys.readouterr().err
+
+
 def test_cli_module_entrypoint_exits_with_status(monkeypatch):
     monkeypatch.setattr(
         sys,
