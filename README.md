@@ -215,6 +215,8 @@ Pencadangan basis data dan folder unggahan dapat dilakukan dengan perintah bawaa
 
 Perintah `backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment, membuat snapshot konsisten (SQLite memakai API backup, PostgreSQL memakai `pg_dump`), menyalin folder unggahan bila ada, dan menulis `manifest.json`. `restore` menolak menimpa data tanpa `--force`; hentikan aplikasi sebelum memulihkan. `prune --keep N` menghapus backup lama yang bertanda waktu dan ber-manifest, tanpa menyentuh entri lain di folder tujuan.
 
+Pembersihan sesi/subjek anonim kedaluwarsa dan foto usulan kedaluwarsa berjalan saat startup; untuk deployment jangka panjang, jadwalkan `python -m app.cli cleanup` lewat penjadwal eksternal (cron, systemd timer, atau Task Scheduler) dengan environment yang sama.
+
 Smoke test pascadeploy tersedia lewat `python -m app.verify_deploy https://domainanda` (memeriksa `/health`, halaman publik, redirect halaman privat, `robots.txt`, header keamanan, dan HSTS; tambahkan `--allow-http` hanya untuk uji lokal).
 
 ## Batasan

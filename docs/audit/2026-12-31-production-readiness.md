@@ -95,13 +95,16 @@ guard `create-admin`), dan angka verifikasi di
   `.env.production.example`
   (`docs/tdd/backup-restore-and-production-template.tdd.md`), retensi
   `python -m app.backup prune --keep N`
-  (`docs/tdd/backup-retention.tdd.md`), dan smoke test
+  (`docs/tdd/backup-retention.tdd.md`), pembersihan terjadwal
+  `python -m app.cli cleanup` (`docs/tdd/cleanup-cli.tdd.md`), dan smoke test
   `python -m app.verify_deploy`
   (`docs/tdd/deploy-verification-script.tdd.md`) sudah tersedia dan teruji;
   semuanya memakai mock/HTTP lokal di CI. Uji dengan `pg_dump`/`pg_restore`
   sungguhan dan `verify_deploy` terhadap URL HTTPS target tetap perlu
-  dijalankan operator di server target. Enkripsi backup dan salinan ke
-  penyimpanan luar tetap diatur operator.
+  dijalankan operator di server target. Enkripsi backup, salinan ke
+  penyimpanan luar, dan penjadwalan `python -m app.cli cleanup` maupun
+  `python -m app.backup prune` tetap diatur operator karena aplikasi tidak
+  menyediakan cron internal.
 - **By-design dipertahankan**: filter private-only, staf melihat foto internal
   lewat `serve_photo`, cookie CSRF tidak dirotasi saat logout, venue tetap
   menampilkan spot `tidak_ada`, `delete_rating` tanpa cek placement, penutupan

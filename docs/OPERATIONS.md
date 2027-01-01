@@ -80,13 +80,17 @@ Pemeriksaan manual seusai deploy:
 
 ## Pembersihan otomatis
 
-Pembersihan berjalan **hanya saat lifespan startup** (setiap aplikasi dinyalakan atau di-restart), bukan lewat penjadwal latar belakang:
+Pembersihan berjalan saat **lifespan startup** (setiap aplikasi dinyalakan atau di-restart), dan dapat dipicu satu kali lewat perintah CLI tanpa restart:
+
+```powershell
+& "$venv\Scripts\python.exe" -m app.cli cleanup
+```
 
 - Sesi login yang sudah kedaluwarsa dihapus.
 - Subjek anonim tanpa rating yang tidak aktif lebih dari 365 hari dihapus; subjek anonim yang masih memiliki rating dipertahankan agar riwayat moderasi tetap utuh.
 - Foto usulan berstatus `submitted` yang lebih tua dari `STAGED_PHOTO_TTL_DAYS` dihapus, dan referensinya di usulan dikosongkan.
 
-Untuk deployment yang berjalan lama tanpa restart, jadwalkan restart berkala (misalnya saat jendela pemeliharaan) atau jalankan proses setara di luar aplikasi bila pembersihan rutin dibutuhkan. Aplikasi tidak menyediakan cron internal.
+`cleanup` memakai validasi konfigurasi runtime dan guard fallback database yang sama dengan `create-admin`, menyiapkan skema/migrasi bila perlu, lalu mencetak jumlah sesi/subjek anonim dan foto usulan yang dihapus. Aplikasi tidak menyediakan penjadwal latar belakang atau cron internal; untuk deployment yang berjalan lama tanpa restart, jadwalkan `python -m app.cli cleanup` lewat cron, systemd timer, atau Windows Task Scheduler dengan environment yang sama dengan server.
 
 ## Membuat admin pertama
 
@@ -164,6 +168,7 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 - [ ] `TRUSTED_PROXIES` berisi IP peer proxy yang dikendalikan.
 - [ ] `UPLOAD_DIR` dan folder basis data berada di volume persisten dengan izin tulis yang tepat; aplikasi gagal cepat bila direktori tidak dapat ditulis.
 - [ ] Admin pertama dibuat lewat `python -m app.cli create-admin`; akun demo tidak ada.
+- [ ] `python -m app.cli cleanup` berjalan (manual atau terjadwal) dengan environment yang sama dan melaporkan jumlah pembersihan.
 - [ ] Pemantauan memanggil `/health` dan log dikumpulkan ke luar proses.
 - [ ] Hanya satu worker aplikasi yang berjalan (pembatas laju masih in-memory).
 - [ ] Data contoh sudah diganti data terverifikasi, dan kebijakan penyedia tile peta ditinjau.
