@@ -344,6 +344,84 @@ def test_backup_refuses_output_directory_inside_uploads(tmp_path):
     assert not (uploads / "backup").exists()
 
 
+def _make_backup_dir(root: Path, name: str, *, manifest: bool = True) -> Path:
+    path = root / name
+    path.mkdir(parents=True)
+    if manifest:
+        (path / "manifest.json").write_text("{}", encoding="utf-8")
+    return path
+
+
+def test_prune_keeps_newest_backups_and_ignores_unrelated_entries(tmp_path):
+    out_dir = tmp_path / "backup"
+    oldest = _make_backup_dir(out_dir, "kpf-20260101-120000")
+    middle = _make_backup_dir(out_dir, "kpf-20260102-120000")
+    newest = _make_backup_dir(out_dir, "kpf-20260103-120000")
+    manual = out_dir / "manual"
+    manual.mkdir()
+    incomplete = _make_backup_dir(out_dir, "kpf-20250101-000000", manifest=False)
+    note = out_dir / "catatan.txt"
+    note.write_text("x", encoding="utf-8")
+
+    removed = kpf_backup.prune(out_dir, keep=2)
+
+    assert removed == [oldest]
+    assert not oldest.exists()
+    assert middle.exists()
+    assert newest.exists()
+    assert manual.exists()
+    assert incomplete.exists()
+    assert note.exists()
+
+
+@pytest.mark.parametrize("keep", [0, -1])
+def test_prune_rejects_non_positive_keep(tmp_path, keep):
+    out_dir = tmp_path / "backup"
+    existing = _make_backup_dir(out_dir, "kpf-20260101-120000")
+
+    with pytest.raises(kpf_backup.BackupError, match="minimal 1"):
+        kpf_backup.prune(out_dir, keep=keep)
+
+    assert existing.exists()
+
+
+def test_prune_returns_empty_when_directory_missing_or_not_enough_backups(tmp_path):
+    assert kpf_backup.prune(tmp_path / "missing", keep=2) == []
+
+    out_dir = tmp_path / "backup"
+    out_dir.mkdir()
+    _make_backup_dir(out_dir, "kpf-20260101-120000")
+    assert kpf_backup.prune(out_dir, keep=2) == []
+
+
+def test_prune_reports_removal_failure(tmp_path, monkeypatch):
+    out_dir = tmp_path / "backup"
+    oldest = _make_backup_dir(out_dir, "kpf-20260101-120000")
+    _make_backup_dir(out_dir, "kpf-20260102-120000")
+
+    def fail_rmtree(path):
+        raise OSError("akses ditolak")
+
+    monkeypatch.setattr(kpf_backup.shutil, "rmtree", fail_rmtree)
+
+    with pytest.raises(kpf_backup.BackupError, match="Gagal menghapus backup"):
+        kpf_backup.prune(out_dir, keep=1)
+    assert oldest.exists()
+
+
+def test_main_prune_cli_removes_old_backups_and_reports_errors(tmp_path, capsys):
+    out_dir = tmp_path / "backup"
+    oldest = _make_backup_dir(out_dir, "kpf-20260101-120000")
+    _make_backup_dir(out_dir, "kpf-20260102-120000")
+
+    assert kpf_backup.main(["prune", "--output-dir", str(out_dir), "--keep", "1"]) == 0
+    assert "1 backup lama dihapus" in capsys.readouterr().out
+    assert not oldest.exists()
+
+    assert kpf_backup.main(["prune", "--output-dir", str(out_dir), "--keep", "0"]) == 1
+    assert "Kesalahan:" in capsys.readouterr().err
+
+
 def test_backup_module_entrypoint_exits_with_status(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     _create_sqlite_db(db_path, ["jalan"])
