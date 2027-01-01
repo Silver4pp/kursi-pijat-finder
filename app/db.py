@@ -220,6 +220,19 @@ def _backfill_suggest_index(conn) -> None:
         conn.execute(models.SuggestIndex.__table__.insert(), rows)
 
 
+def _ensure_rate_limit_buckets(conn) -> None:
+    """Create the shared rate-limit table for databases migrated before it existed."""
+    from . import models
+
+    models.RateLimitBucket.__table__.create(conn, checkfirst=True)
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_rate_limit_buckets_scope_updated"
+            " ON rate_limit_buckets (scope, updated_at)"
+        )
+    )
+
+
 # create_all only creates missing tables, so schema changes to existing tables
 # are applied here as idempotent migrations tracked in schema_migrations.
 SCHEMA_MIGRATIONS = {
@@ -245,6 +258,7 @@ SCHEMA_MIGRATIONS = {
         "CREATE INDEX IF NOT EXISTS ix_placements_operator_id ON placements (operator_id)",
     ),
     "0006_suggest_name_index": (_backfill_suggest_index,),
+    "0007_rate_limit_buckets": (_ensure_rate_limit_buckets,),
 }
 
 

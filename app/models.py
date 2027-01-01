@@ -92,6 +92,22 @@ class AnonymousSubject(Base):
     ratings = relationship("Rating", back_populates="anonymous_subject")
 
 
+class RateLimitBucket(Base):
+    """Shared sliding-window rate-limit bucket keyed by hashed client key.
+
+    Rows live in the application database so every worker enforces the same
+    limits. Keys are hashed to avoid storing raw client IPs in the table.
+    """
+
+    __tablename__ = "rate_limit_buckets"
+    __table_args__ = (Index("ix_rate_limit_buckets_scope_updated", "scope", "updated_at"),)
+
+    scope = Column(String(30), primary_key=True)
+    key_hash = Column(String(64), primary_key=True)
+    events = Column(Text, nullable=False, default="[]")
+    updated_at = Column(Float, nullable=False)
+
+
 class AccessGroup(Base):
     __tablename__ = "access_groups"
 

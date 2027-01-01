@@ -49,12 +49,14 @@ EXISTENCE_STATUSES = services.EXISTENCE_STATUSES
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
 MAX_PHOTO_EDGE = 2560
 
-login_limiter = SlidingWindowLimiter(config.RATE_LIMIT_LOGIN, config.RATE_LIMIT_WINDOW_MINUTES * 60)
+login_limiter = SlidingWindowLimiter(
+    config.RATE_LIMIT_LOGIN, config.RATE_LIMIT_WINDOW_MINUTES * 60, scope="login"
+)
 register_limiter = SlidingWindowLimiter(
-    config.RATE_LIMIT_REGISTER, config.RATE_LIMIT_WINDOW_MINUTES * 60
+    config.RATE_LIMIT_REGISTER, config.RATE_LIMIT_WINDOW_MINUTES * 60, scope="register"
 )
 rating_limiter = SlidingWindowLimiter(
-    config.RATE_LIMIT_RATING, config.RATE_LIMIT_WINDOW_MINUTES * 60
+    config.RATE_LIMIT_RATING, config.RATE_LIMIT_WINDOW_MINUTES * 60, scope="rating"
 )
 
 _FLASH_SECRET = config.FLASH_SECRET.encode("utf-8") or secrets.token_bytes(32)
