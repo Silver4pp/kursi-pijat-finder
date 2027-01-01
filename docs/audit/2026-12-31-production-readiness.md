@@ -93,12 +93,15 @@ guard `create-admin`), dan angka verifikasi di
   yang diuji operator) belum dilakukan di sini; langkahnya ada di
   `docs/OPERATIONS.md`. Perintah `python -m app.backup`, template
   `.env.production.example`
-  (`docs/tdd/backup-restore-and-production-template.tdd.md`), dan smoke test
+  (`docs/tdd/backup-restore-and-production-template.tdd.md`), retensi
+  `python -m app.backup prune --keep N`
+  (`docs/tdd/backup-retention.tdd.md`), dan smoke test
   `python -m app.verify_deploy`
   (`docs/tdd/deploy-verification-script.tdd.md`) sudah tersedia dan teruji;
-  keduanya memakai mock/HTTP lokal di CI. Uji dengan `pg_dump`/`pg_restore`
+  semuanya memakai mock/HTTP lokal di CI. Uji dengan `pg_dump`/`pg_restore`
   sungguhan dan `verify_deploy` terhadap URL HTTPS target tetap perlu
-  dijalankan operator di server target.
+  dijalankan operator di server target. Enkripsi backup dan salinan ke
+  penyimpanan luar tetap diatur operator.
 - **By-design dipertahankan**: filter private-only, staf melihat foto internal
   lewat `serve_photo`, cookie CSRF tidak dirotasi saat logout, venue tetap
   menampilkan spot `tidak_ada`, `delete_rating` tanpa cek placement, penutupan

@@ -210,9 +210,10 @@ Pencadangan basis data dan folder unggahan dapat dilakukan dengan perintah bawaa
 ```powershell
 & "$venv\Scripts\python.exe" -m app.backup backup
 & "$venv\Scripts\python.exe" -m app.backup restore backup\kpf-20260101-120000 --force
+& "$venv\Scripts\python.exe" -m app.backup prune --keep 7
 ```
 
-Perintah `backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment, membuat snapshot konsisten (SQLite memakai API backup, PostgreSQL memakai `pg_dump`), menyalin folder unggahan bila ada, dan menulis `manifest.json`. `restore` menolak menimpa data tanpa `--force`; hentikan aplikasi sebelum memulihkan.
+Perintah `backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment, membuat snapshot konsisten (SQLite memakai API backup, PostgreSQL memakai `pg_dump`), menyalin folder unggahan bila ada, dan menulis `manifest.json`. `restore` menolak menimpa data tanpa `--force`; hentikan aplikasi sebelum memulihkan. `prune --keep N` menghapus backup lama yang bertanda waktu dan ber-manifest, tanpa menyentuh entri lain di folder tujuan.
 
 Smoke test pascadeploy tersedia lewat `python -m app.verify_deploy https://domainanda` (memeriksa `/health`, halaman publik, redirect halaman privat, `robots.txt`, header keamanan, dan HSTS; tambahkan `--allow-http` hanya untuk uji lokal).
 
