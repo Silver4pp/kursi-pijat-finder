@@ -97,6 +97,7 @@ guard `create-admin`), dan angka verifikasi di
   `python -m app.backup prune --keep N`
   (`docs/tdd/backup-retention.tdd.md`), verifikasi checksum
   `python -m app.backup verify` (`docs/tdd/backup-integrity.tdd.md`),
+  restore bertahap dengan rollback SQLite (`docs/tdd/atomic-restore.tdd.md`),
   pembersihan terjadwal
   `python -m app.cli cleanup` (`docs/tdd/cleanup-cli.tdd.md`), dan smoke test
   `python -m app.verify_deploy`
