@@ -177,6 +177,89 @@ def test_suggest_index_exists_and_serves_queries_on_postgres(pg_engine, first_bo
             db.commit()
 
 
+def test_rate_limit_buckets_are_shared_on_postgres(pg_engine, first_boot):
+    from app.security import SlidingWindowLimiter
+
+    assert "rate_limit_buckets" in first_boot["tables"]
+    assert "0007_rate_limit_buckets" in first_boot["migrations"]
+    indexes = {index["name"] for index in inspect(pg_engine).get_indexes("rate_limit_buckets")}
+    assert "ix_rate_limit_buckets_scope_updated" in indexes
+
+    now = [1000.0]
+    session = _session_factory(pg_engine)
+    first = SlidingWindowLimiter(
+        max_events=2,
+        window_seconds=10,
+        scope="pg-rate-limit-test",
+        session_factory=session,
+        clock=lambda: now[0],
+    )
+    second = SlidingWindowLimiter(
+        max_events=2,
+        window_seconds=10,
+        scope="pg-rate-limit-test",
+        session_factory=session,
+        clock=lambda: now[0],
+    )
+    with pg_engine.begin() as conn:
+        conn.execute(text("DELETE FROM rate_limit_buckets WHERE scope = 'pg-rate-limit-test'"))
+    try:
+        assert first.allow("ip") is True
+        now[0] += 1
+        assert first.allow("ip") is True
+        now[0] += 1
+        assert second.allow("ip") is False
+        now[0] += 11
+        assert second.allow("ip") is True
+    finally:
+        with pg_engine.begin() as conn:
+            conn.execute(text("DELETE FROM rate_limit_buckets WHERE scope = 'pg-rate-limit-test'"))
+
+
+def test_rate_limit_buckets_serialize_concurrent_worker_attempts_on_postgres(pg_engine, first_boot):
+    import threading
+
+    from app.security import SlidingWindowLimiter
+
+    scope = "pg-rate-limit-concurrency"
+    session = _session_factory(pg_engine)
+    with pg_engine.begin() as conn:
+        conn.execute(
+            text("DELETE FROM rate_limit_buckets WHERE scope = :scope"),
+            {"scope": scope},
+        )
+    limiters = [
+        SlidingWindowLimiter(
+            max_events=1,
+            window_seconds=10,
+            scope=scope,
+            session_factory=session,
+            clock=lambda: 1000.0,
+        )
+        for _ in range(2)
+    ]
+    barrier = threading.Barrier(2)
+    results = []
+
+    def attempt(limiter):
+        barrier.wait(timeout=5)
+        results.append(limiter.allow("ip"))
+
+    try:
+        threads = [threading.Thread(target=attempt, args=(limiter,)) for limiter in limiters]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15)
+        assert sorted(results) == [False, True]
+    finally:
+        with pg_engine.begin() as conn:
+            conn.execute(
+                text("DELETE FROM rate_limit_buckets WHERE scope = :scope"),
+                {"scope": scope},
+            )
+
+
 def test_run_migrations_serializes_concurrent_workers(pg_engine, first_boot, monkeypatch):
     """Two workers booting together must not race schema_migrations inserts."""
     import threading

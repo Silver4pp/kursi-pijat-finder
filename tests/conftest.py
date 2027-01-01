@@ -66,4 +66,4 @@ def _clear() -> None:
         web.register_limiter,
         web.rating_limiter,
     ):
-        limiter._events.clear()
+        limiter.clear()

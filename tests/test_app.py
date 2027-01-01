@@ -3926,6 +3926,28 @@ def test_suggest_index_migration_backfills_existing_names_idempotently(tmp_path)
         legacy_engine.dispose()
 
 
+def test_rate_limit_buckets_migration_creates_missing_table(tmp_path):
+    from unittest.mock import patch
+
+    legacy_engine = create_engine(f"sqlite:///{tmp_path / 'legacy-rate-limit.db'}")
+    app_db.Base.metadata.create_all(legacy_engine)
+    try:
+        with legacy_engine.begin() as conn:
+            conn.execute(text("DROP TABLE rate_limit_buckets"))
+        with patch.object(app_db, "engine", legacy_engine):
+            app_db.run_migrations()
+            app_db.run_migrations()
+        with legacy_engine.connect() as conn:
+            applied = set(conn.execute(text("SELECT name FROM schema_migrations")).scalars())
+        inspector = inspect(legacy_engine)
+        assert "rate_limit_buckets" in inspector.get_table_names()
+        indexes = {index["name"] for index in inspector.get_indexes("rate_limit_buckets")}
+        assert "ix_rate_limit_buckets_scope_updated" in indexes
+        assert "0007_rate_limit_buckets" in applied
+    finally:
+        legacy_engine.dispose()
+
+
 def test_chair_type_slug_unique_index_is_created_on_fresh_schema(tmp_path):
     fresh_engine = create_engine(f"sqlite:///{tmp_path / 'fresh-chair-types.db'}")
     app_db.Base.metadata.create_all(fresh_engine)
