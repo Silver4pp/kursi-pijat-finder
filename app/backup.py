@@ -1,15 +1,16 @@
-"""Operator backup and restore for the database and uploaded photos.
+"""Operator backup, verification, retention, and restore for the database and uploads.
 
-Run with ``python -m app.backup backup`` or ``python -m app.backup restore
-<backup-dir> --force``. Database credentials are read from ``DATABASE_URL`` and
-never printed; PostgreSQL tools receive libpq environment variables so passwords
-do not appear in process arguments.
+Run with ``python -m app.backup backup``, ``verify <backup-dir>``,
+``restore <backup-dir> --force``, or ``prune --keep N``. Database credentials
+are read from ``DATABASE_URL`` and never printed; PostgreSQL tools receive
+libpq environment variables so passwords do not appear in process arguments.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -153,6 +154,24 @@ def _restore_uploads(source: Path, target: Path) -> None:
     shutil.copytree(source, target)
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _uploads_digest(directory: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(p for p in directory.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(directory).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(_sha256_file(path).encode("ascii"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def _read_manifest(backup_dir: Path) -> dict:
     manifest_path = backup_dir / MANIFEST_NAME
     try:
@@ -192,12 +211,16 @@ def backup(output_dir: Path, env: Mapping[str, str]) -> Path:
                 _postgres_env(url),
             )
         uploads_included = _backup_uploads(upload_dir, destination / UPLOADS_BACKUP_NAME)
+        database_name = SQLITE_BACKUP_NAME if sqlite_source is not None else POSTGRES_BACKUP_NAME
         manifest = {
             "format": 1,
             "created_at": datetime.now(UTC).isoformat(),
             "database": kind,
             "uploads_included": uploads_included,
+            "database_sha256": _sha256_file(destination / database_name),
         }
+        if uploads_included:
+            manifest["uploads_sha256"] = _uploads_digest(destination / UPLOADS_BACKUP_NAME)
         (destination / MANIFEST_NAME).write_text(
             json.dumps(manifest, indent=2) + "\n",
             encoding="utf-8",
@@ -206,6 +229,37 @@ def backup(output_dir: Path, env: Mapping[str, str]) -> Path:
         shutil.rmtree(destination, ignore_errors=True)
         raise
     return destination
+
+
+def _database_backup_name(manifest: dict) -> str:
+    backup_kind = manifest.get("database")
+    if backup_kind == "sqlite":
+        return SQLITE_BACKUP_NAME
+    if backup_kind == "postgresql":
+        return POSTGRES_BACKUP_NAME
+    raise BackupError("Jenis database backup tidak dikenali.")
+
+
+def _verify_backup(backup_dir: Path, manifest: dict) -> tuple[Path, Path]:
+    database_file = backup_dir / _database_backup_name(manifest)
+    if not database_file.is_file():
+        raise BackupError(f"Berkas database pada backup tidak ditemukan: {database_file}")
+    expected_database = manifest.get("database_sha256")
+    if expected_database and _sha256_file(database_file) != expected_database:
+        raise BackupError(f"Checksum database backup tidak cocok: {database_file}")
+    uploads_source = backup_dir / UPLOADS_BACKUP_NAME
+    if manifest.get("uploads_included"):
+        if not uploads_source.is_dir():
+            raise BackupError(f"Folder unggahan pada backup tidak ditemukan: {uploads_source}")
+        expected_uploads = manifest.get("uploads_sha256")
+        if expected_uploads and _uploads_digest(uploads_source) != expected_uploads:
+            raise BackupError(f"Checksum folder unggahan backup tidak cocok: {uploads_source}")
+    return database_file, uploads_source
+
+
+def verify(backup_dir: Path) -> None:
+    """Validate manifest, database file, uploads presence, and recorded checksums."""
+    _verify_backup(backup_dir, _read_manifest(backup_dir))
 
 
 def restore(backup_dir: Path, env: Mapping[str, str], *, force: bool) -> None:
@@ -223,11 +277,7 @@ def restore(backup_dir: Path, env: Mapping[str, str], *, force: bool) -> None:
         uploads_conflict = uploads_target.exists() and any(uploads_target.iterdir())
         if sqlite_target.exists() or uploads_conflict:
             raise BackupError("Target restore sudah berisi data; jalankan ulang dengan --force.")
-    filename = SQLITE_BACKUP_NAME if kind == "sqlite" else POSTGRES_BACKUP_NAME
-    database_file = backup_dir / filename
-    if not database_file.is_file():
-        raise BackupError(f"Berkas database pada backup tidak ditemukan: {database_file}")
-    uploads_source = backup_dir / UPLOADS_BACKUP_NAME
+    database_file, uploads_source = _verify_backup(backup_dir, manifest)
     try:
         if sqlite_target is not None:
             _restore_sqlite(database_file, sqlite_target)
@@ -298,6 +348,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Izinkan menimpa database/folder unggahan yang sudah ada",
     )
+    verify_parser = subparsers.add_parser("verify", help="Periksa integritas backup")
+    verify_parser.add_argument("backup_dir", type=Path, help="Folder backup yang akan diperiksa")
     prune_parser = subparsers.add_parser("prune", help="Hapus backup lama")
     prune_parser.add_argument(
         "--output-dir",
@@ -320,6 +372,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backup":
             destination = backup(args.output_dir, os.environ)
             print(f"Backup tersimpan di {destination}")
+        elif args.command == "verify":
+            verify(args.backup_dir)
+            print(f"Backup valid: {args.backup_dir}")
         elif args.command == "prune":
             removed = prune(args.output_dir, keep=args.keep)
             print(f"{len(removed)} backup lama dihapus dari {args.output_dir}")
