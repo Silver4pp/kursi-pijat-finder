@@ -495,6 +495,171 @@ def test_verify_rejects_missing_claimed_uploads_and_unknown_database(tmp_path):
         kpf_backup.verify(destination)
 
 
+def test_restore_removes_stale_staging_and_old_artifacts_after_swap(tmp_path):
+    db_path = tmp_path / "data" / "app.db"
+    uploads = tmp_path / "data" / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir(parents=True)
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    _create_sqlite_db_extra(db_path, "target")
+    (uploads / "foto.jpg").write_bytes(b"foto-target")
+    (db_path.with_name("app.db.restore-old")).write_text("stale", encoding="utf-8")
+    staging = uploads.with_name("uploads.restore-tmp")
+    staging.mkdir()
+    (staging / "stale.txt").write_text("stale", encoding="utf-8")
+    old = uploads.with_name("uploads.restore-old")
+    old.mkdir()
+    (old / "stale.txt").write_text("stale", encoding="utf-8")
+
+    kpf_backup.restore(destination, env, force=True)
+
+    assert _sqlite_names(db_path) == ["jalan"]
+    assert (uploads / "foto.jpg").read_bytes() == b"foto-lama"
+    for leftover in (
+        db_path.with_name("app.db.restore-tmp"),
+        db_path.with_name("app.db.restore-old"),
+        staging,
+        old,
+    ):
+        assert not leftover.exists()
+
+
+def test_restore_restores_uploads_when_target_directory_is_missing(tmp_path):
+    db_path = tmp_path / "data" / "app.db"
+    uploads = tmp_path / "data" / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir(parents=True)
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    db_path.unlink()
+    (uploads / "foto.jpg").unlink()
+    uploads.rmdir()
+
+    kpf_backup.restore(destination, env, force=True)
+
+    assert _sqlite_names(db_path) == ["jalan"]
+    assert (uploads / "foto.jpg").read_bytes() == b"foto-lama"
+    assert not uploads.with_name("uploads.restore-tmp").exists()
+    assert not uploads.with_name("uploads.restore-old").exists()
+
+
+def test_restore_postgres_failure_cleans_staged_uploads(tmp_path, monkeypatch):
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {
+        "DATABASE_URL": "postgresql://user:rahasia@db.example.com/kpf",
+        "UPLOAD_DIR": str(uploads),
+    }
+
+    def fake_dump(command, env, capture_output, text, check):
+        if command[0] == "pg_dump":
+            Path(command[command.index("--file") + 1]).write_text("dump", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(command, 1, "", "restore ditolak\n")
+
+    monkeypatch.setattr(kpf_backup.subprocess, "run", fake_dump)
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    (uploads / "foto.jpg").write_bytes(b"foto-target")
+    with pytest.raises(kpf_backup.BackupError, match="pg_restore gagal: restore ditolak"):
+        kpf_backup.restore(destination, env, force=True)
+
+    assert (uploads / "foto.jpg").read_bytes() == b"foto-target"
+    assert not uploads.with_name("uploads.restore-tmp").exists()
+    assert not uploads.with_name("uploads.restore-old").exists()
+
+
+def test_restore_upload_copy_failure_leaves_database_and_uploads_untouched(tmp_path, monkeypatch):
+    db_path = tmp_path / "app.db"
+    uploads = tmp_path / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir()
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    _create_sqlite_db_extra(db_path, "target")
+    (uploads / "foto.jpg").write_bytes(b"foto-target")
+
+    def fail_staging_copy(src, dst, *args, **kwargs):
+        if Path(dst).name == "uploads.restore-tmp":
+            Path(dst).mkdir(parents=True)
+            (Path(dst) / "partial.jpg").write_bytes(b"partial")
+            raise OSError("disk penuh")
+        raise AssertionError("unexpected copytree call")
+
+    monkeypatch.setattr(kpf_backup.shutil, "copytree", fail_staging_copy)
+    with pytest.raises(kpf_backup.BackupError, match="Gagal memulihkan berkas"):
+        kpf_backup.restore(destination, env, force=True)
+
+    assert _sqlite_names(db_path) == ["jalan", "target"]
+    assert (uploads / "foto.jpg").read_bytes() == b"foto-target"
+    assert not uploads.with_name("uploads.restore-tmp").exists()
+
+
+def test_restore_rolls_back_sqlite_when_upload_swap_fails(tmp_path, monkeypatch):
+    db_path = tmp_path / "app.db"
+    uploads = tmp_path / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir()
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    _create_sqlite_db_extra(db_path, "target")
+    (uploads / "foto.jpg").write_bytes(b"foto-target")
+    real_replace = kpf_backup.os.replace
+
+    def fail_upload_commit(src, dst):
+        if Path(src).name == "uploads.restore-tmp":
+            raise OSError("akses ditolak")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(kpf_backup.os, "replace", fail_upload_commit)
+    with pytest.raises(kpf_backup.BackupError, match="Gagal memulihkan berkas"):
+        kpf_backup.restore(destination, env, force=True)
+
+    assert _sqlite_names(db_path) == ["jalan", "target"]
+    assert (uploads / "foto.jpg").read_bytes() == b"foto-target"
+    assert not uploads.with_name("uploads.restore-tmp").exists()
+    assert not uploads.with_name("uploads.restore-old").exists()
+    assert not db_path.with_name("app.db.restore-old").exists()
+    assert not db_path.with_name("app.db.restore-tmp").exists()
+
+
+def test_restore_rolls_back_sqlite_when_database_replace_fails(tmp_path, monkeypatch):
+    db_path = tmp_path / "app.db"
+    uploads = tmp_path / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir()
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    _create_sqlite_db_extra(db_path, "target")
+    real_replace = kpf_backup.os.replace
+
+    def fail_temp_replace(src, dst):
+        if Path(src).name == "app.db.restore-tmp":
+            raise OSError("disk penuh")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(kpf_backup.os, "replace", fail_temp_replace)
+    with pytest.raises(kpf_backup.BackupError, match="Gagal memulihkan berkas"):
+        kpf_backup.restore(destination, env, force=True)
+
+    assert _sqlite_names(db_path) == ["jalan", "target"]
+    assert (uploads / "foto.jpg").read_bytes() == b"foto-lama"
+    assert not db_path.with_name("app.db.restore-old").exists()
+    assert not db_path.with_name("app.db.restore-tmp").exists()
+
+
 def test_restore_rejects_corrupt_backup_before_overwriting_target(tmp_path):
     db_path = tmp_path / "app.db"
     uploads = tmp_path / "uploads"
