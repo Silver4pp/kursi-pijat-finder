@@ -209,11 +209,12 @@ Pencadangan basis data dan folder unggahan dapat dilakukan dengan perintah bawaa
 
 ```powershell
 & "$venv\Scripts\python.exe" -m app.backup backup
+& "$venv\Scripts\python.exe" -m app.backup verify backup\kpf-20260101-120000
 & "$venv\Scripts\python.exe" -m app.backup restore backup\kpf-20260101-120000 --force
 & "$venv\Scripts\python.exe" -m app.backup prune --keep 7
 ```
 
-Perintah `backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment, membuat snapshot konsisten (SQLite memakai API backup, PostgreSQL memakai `pg_dump`), menyalin folder unggahan bila ada, dan menulis `manifest.json`. `restore` menolak menimpa data tanpa `--force`; hentikan aplikasi sebelum memulihkan. `prune --keep N` menghapus backup lama yang bertanda waktu dan ber-manifest, tanpa menyentuh entri lain di folder tujuan.
+Perintah `backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment, membuat snapshot konsisten (SQLite memakai API backup, PostgreSQL memakai `pg_dump`), menyalin folder unggahan bila ada, dan menulis `manifest.json` beserta checksum SHA-256 database dan folder unggahan. `verify` memeriksa manifest, keberadaan berkas, dan checksum; `restore` menjalankan pemeriksaan yang sama sebelum menimpa data dan menolak menimpa tanpa `--force`; hentikan aplikasi sebelum memulihkan. `prune --keep N` menghapus backup lama yang bertanda waktu dan ber-manifest, tanpa menyentuh entri lain di folder tujuan.
 
 Pembersihan sesi/subjek anonim kedaluwarsa dan foto usulan kedaluwarsa berjalan saat startup; untuk deployment jangka panjang, jadwalkan `python -m app.cli cleanup` lewat penjadwal eksternal (cron, systemd timer, atau Task Scheduler) dengan environment yang sama.
 

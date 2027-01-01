@@ -95,7 +95,9 @@ guard `create-admin`), dan angka verifikasi di
   `.env.production.example`
   (`docs/tdd/backup-restore-and-production-template.tdd.md`), retensi
   `python -m app.backup prune --keep N`
-  (`docs/tdd/backup-retention.tdd.md`), pembersihan terjadwal
+  (`docs/tdd/backup-retention.tdd.md`), verifikasi checksum
+  `python -m app.backup verify` (`docs/tdd/backup-integrity.tdd.md`),
+  pembersihan terjadwal
   `python -m app.cli cleanup` (`docs/tdd/cleanup-cli.tdd.md`), dan smoke test
   `python -m app.verify_deploy`
   (`docs/tdd/deploy-verification-script.tdd.md`) sudah tersedia dan teruji;

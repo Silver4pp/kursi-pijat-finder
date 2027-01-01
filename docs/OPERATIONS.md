@@ -116,6 +116,9 @@ Modul `app.backup` membaca `DATABASE_URL` dan `UPLOAD_DIR` dari environment yang
 # Atau ke folder lain
 & "$venv\Scripts\python.exe" -m app.backup backup --output-dir D:\backups\kpf
 
+# Periksa integritas backup sebelum dipakai
+& "$venv\Scripts\python.exe" -m app.backup verify backup\kpf-20260101-120000
+
 # Restore; tanpa --force perintah menolak menimpa data yang sudah ada
 & "$venv\Scripts\python.exe" -m app.backup restore backup\kpf-20260101-120000 --force
 
@@ -130,6 +133,7 @@ Catatan:
 - Untuk PostgreSQL, URL `postgresql://` maupun `postgresql+psycopg://` diterima. Kredensial diteruskan ke alat PostgreSQL lewat variabel lingkungan `PG*`, bukan argumen perintah.
 - Folder backup tidak boleh berada di dalam `UPLOAD_DIR`; perintah akan menolak untuk menghindari salinan rekursif.
 - `prune --keep N` hanya menghapus folder `kpf-YYYYMMDD-HHMMSS` yang memiliki `manifest.json` dan lebih tua dari N backup terbaru; folder/berkas lain di folder tujuan tidak disentuh. Jalankan setelah backup (atau lewat penjadwal) dan gunakan `--output-dir` yang sama dengan saat backup. Enkripsi backup dan salinan ke penyimpanan luar tetap diatur operator.
+- Backup baru menulis checksum SHA-256 `database_sha256` dan `uploads_sha256` di `manifest.json` (nama berkas foto tidak disimpan di manifest). `verify` dan `restore` memeriksa checksum, keberadaan berkas basis data, dan keberadaan folder unggahan bila `uploads_included` bernilai `true`; restore menolak backup yang rusak atau tidak lengkap sebelum menimpa data target. Manifest lama tanpa checksum tetap diterima dengan pemeriksaan keberadaan berkas saja.
 - `restore` menolak folder backup yang manifestnya rusak atau jenis basis datanya berbeda dengan `DATABASE_URL` saat ini. Setelah restore, nyalakan aplikasi dan periksa `/health`; skema dan migrasi ringan diterapkan otomatis bila perlu.
 - Aplikasi tidak menyediakan migrasi balik (*down migration*); bila rollback kode membutuhkan skema lama, pulihkan backup basis data yang sesuai.
 - Uji prosedur backup dan restore ini di lingkungan target sebelum go-live, termasuk memastikan folder cadangan berada di luar server atau volume yang ikut rusak.
@@ -163,7 +167,7 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 
 - [ ] HTTPS aktif di reverse proxy/platform; `COOKIE_SECURE=1`.
 - [ ] `APP_ENV=production`, `DATABASE_URL` benar, `ALLOW_DATABASE_FALLBACK=0`, `ALLOW_DEMO_ACCOUNTS=0`, `RATE_LIMIT_ENABLED=1`, `FLASH_SECRET` acak minimal 32 karakter (lihat `.env.production.example`).
-- [ ] `python -m app.backup backup` berjalan, `prune --keep N` diuji tidak menghapus backup terbaru, dan `restore` dari salinannya sudah diuji pada data uji.
+- [ ] `python -m app.backup backup` berjalan, `python -m app.backup verify` melaporkan backup valid, `prune --keep N` diuji tidak menghapus backup terbaru, dan `restore` dari salinannya sudah diuji pada data uji.
 - [ ] `python -m app.verify_deploy https://domainanda` lulus semua pemeriksaan setelah deploy.
 - [ ] `TRUSTED_PROXIES` berisi IP peer proxy yang dikendalikan.
 - [ ] `UPLOAD_DIR` dan folder basis data berada di volume persisten dengan izin tulis yang tepat; aplikasi gagal cepat bila direktori tidak dapat ditulis.
