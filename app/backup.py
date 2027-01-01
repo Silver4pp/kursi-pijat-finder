@@ -126,15 +126,44 @@ def _backup_sqlite(source: Path, target: Path) -> None:
         raise BackupError(f"Gagal mencadangkan SQLite: {exc}") from exc
 
 
-def _restore_sqlite(backup_file: Path, target: Path) -> None:
+def _remove_dir(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def _restore_sqlite(backup_file: Path, target: Path) -> Path | None:
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name(f"{target.name}.restore-tmp")
+    previous = target.with_name(f"{target.name}.restore-old")
+    if previous.exists():
+        previous.unlink()
+    had_target = target.exists()
     try:
         shutil.copy2(backup_file, temp)
-        os.replace(temp, target)
+        if had_target:
+            os.replace(target, previous)
+        try:
+            os.replace(temp, target)
+        except OSError:
+            if had_target:
+                os.replace(previous, target)
+            raise
     finally:
         if temp.exists():
             temp.unlink()
+    return previous if had_target else None
+
+
+def _rollback_sqlite(previous: Path | None, target: Path) -> None:
+    if target.exists():
+        target.unlink()
+    if previous is not None and previous.exists():
+        os.replace(previous, target)
+
+
+def _finalize_sqlite(previous: Path | None, target: Path) -> None:
+    if previous is not None and previous.exists():
+        previous.unlink()
     for suffix in ("-wal", "-shm"):
         stale = target.with_name(f"{target.name}{suffix}")
         if stale.exists():
@@ -148,10 +177,31 @@ def _backup_uploads(source: Path, target: Path) -> bool:
     return True
 
 
-def _restore_uploads(source: Path, target: Path) -> None:
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(source, target)
+def _stage_uploads(source: Path, target: Path) -> Path:
+    staging = target.with_name(f"{target.name}.restore-tmp")
+    _remove_dir(staging)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copytree(source, staging)
+    except Exception:
+        _remove_dir(staging)
+        raise
+    return staging
+
+
+def _commit_uploads(staging: Path, target: Path) -> None:
+    previous = target.with_name(f"{target.name}.restore-old")
+    _remove_dir(previous)
+    had_target = target.exists()
+    if had_target:
+        os.replace(target, previous)
+    try:
+        os.replace(staging, target)
+    except OSError:
+        if had_target:
+            os.replace(previous, target)
+        raise
+    _remove_dir(previous)
 
 
 def _sha256_file(path: Path) -> str:
@@ -278,9 +328,15 @@ def restore(backup_dir: Path, env: Mapping[str, str], *, force: bool) -> None:
         if sqlite_target.exists() or uploads_conflict:
             raise BackupError("Target restore sudah berisi data; jalankan ulang dengan --force.")
     database_file, uploads_source = _verify_backup(backup_dir, manifest)
+    staged_uploads: Path | None = None
+    previous_sqlite: Path | None = None
+    sqlite_restored = False
     try:
+        if manifest.get("uploads_included"):
+            staged_uploads = _stage_uploads(uploads_source, uploads_target)
         if sqlite_target is not None:
-            _restore_sqlite(database_file, sqlite_target)
+            previous_sqlite = _restore_sqlite(database_file, sqlite_target)
+            sqlite_restored = True
         else:
             _run_tool(
                 [
@@ -293,10 +349,18 @@ def restore(backup_dir: Path, env: Mapping[str, str], *, force: bool) -> None:
                 ],
                 _postgres_env(url),
             )
-        if manifest.get("uploads_included") and uploads_source.is_dir():
-            _restore_uploads(uploads_source, uploads_target)
-    except OSError as exc:
-        raise BackupError(f"Gagal memulihkan berkas: {exc}") from exc
+        if staged_uploads is not None:
+            _commit_uploads(staged_uploads, uploads_target)
+    except Exception as exc:
+        if staged_uploads is not None and staged_uploads.exists():
+            _remove_dir(staged_uploads)
+        if sqlite_restored and sqlite_target is not None:
+            _rollback_sqlite(previous_sqlite, sqlite_target)
+        if isinstance(exc, OSError):
+            raise BackupError(f"Gagal memulihkan berkas: {exc}") from exc
+        raise
+    if sqlite_target is not None:
+        _finalize_sqlite(previous_sqlite, sqlite_target)
 
 
 def _is_backup_directory(path: Path) -> bool:
