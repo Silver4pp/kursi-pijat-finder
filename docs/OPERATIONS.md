@@ -4,7 +4,7 @@ Dokumen ini untuk operator yang menjalankan `kursi-pijat-finder` di server atau 
 
 ## Ringkasan komponen
 
-- **Proses aplikasi**: satu proses Uvicorn/FastAPI (`app.main:app`). Aplikasi menyimpan pembatas laju (`RATE_LIMIT_*`) di memori proses, jadi jalankan satu worker kecuali Anda mengganti penyimpanan pembatas laju atau menerima bahwa batas berlaku per worker.
+- **Proses aplikasi**: satu atau beberapa proses Uvicorn/FastAPI (`app.main:app`). Pembatas laju (`RATE_LIMIT_*`) disimpan di tabel basis data `rate_limit_buckets`, jadi semua worker yang memakai `DATABASE_URL` yang sama berbagi batas yang sama. Kunci klien disimpan sebagai hash SHA-256, bukan IP mentah.
 - **Basis data**: SQLite lokal (`data/app.db` secara bawaan) atau PostgreSQL/Supabase lewat `DATABASE_URL`.
 - **Berkas unggahan**: foto publik dan foto usulan yang belum diperiksa berada di `UPLOAD_DIR` (bawaan `data/uploads`). Direktori ini harus berada di penyimpanan persisten dan ikut dicadangkan bersama basis data.
 - **Health check**: `GET /health` menjalankan `SELECT 1` ke basis data. Balasan sehat berupa HTTP 200 dengan JSON `{"status":"ok","database":"ok"}`. Endpoint ini tidak memerlukan autentikasi.
@@ -159,6 +159,7 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 | Log memperingatkan aplikasi memakai SQLite lokal | `DATABASE_URL` eksternal tidak terjangkau dan fallback diizinkan | Perbaiki koneksi basis data; di produksi pertimbangkan `ALLOW_DATABASE_FALLBACK=0` |
 | Peringatan `TRUSTED_PROXIES kosong` | Reverse proxy tidak dideklarasikan | Isi `TRUSTED_PROXIES` dengan IP peer proxy, lalu start ulang |
 | Pengguna mendapat HTTP 429 | Batas laju terlampaui | Periksa `RATE_LIMIT_*`, `RATE_LIMIT_WINDOW_MINUTES`, dan `TRUSTED_PROXIES`; tunggu jendela waktu berakhir |
+| Log memperingatkan `Pembatas laju tidak dapat memeriksa penyimpanan bersama` | Tabel `rate_limit_buckets` tidak dapat dibaca/ditulis atau basis data sedang bermasalah; pembatas fail-open agar form tetap bisa dipakai | Periksa koneksi basis data dan pastikan migrasi `0007_rate_limit_buckets` sudah diterapkan; perbaiki penyebabnya agar batas laju aktif kembali |
 | `database is locked` pada SQLite | Ada beberapa proses/worker menulis ke berkas SQLite yang sama | Jalankan satu proses, atau pindah ke PostgreSQL |
 | `/health` gagal atau HTTP 500 | Basis data tidak dapat dijangkau atau query gagal | Periksa layanan basis data, `DATABASE_URL`, dan log aplikasi |
 | Foto mengembalikan 404 padahal rating/titik ada | `UPLOAD_DIR` salah, volume tidak terpasang, atau backup tidak sinkron dengan basis data | Periksa path dan izin `UPLOAD_DIR`; pulihkan basis data dan folder unggahan dari titik backup yang sama |
@@ -175,5 +176,5 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 - [ ] Admin pertama dibuat lewat `python -m app.cli create-admin`; akun demo tidak ada.
 - [ ] `python -m app.cli cleanup` berjalan (manual atau terjadwal) dengan environment yang sama dan melaporkan jumlah pembersihan.
 - [ ] Pemantauan memanggil `/health` dan log dikumpulkan ke luar proses.
-- [ ] Hanya satu worker aplikasi yang berjalan (pembatas laju masih in-memory).
+- [ ] Semua worker aplikasi memakai `DATABASE_URL` yang sama sehingga tabel `rate_limit_buckets` dan batas laju berlaku bersama; jangan menjalankan beberapa worker SQLite tanpa memahami bahwa penulisan tetap diserialisasi basis data.
 - [ ] Data contoh sudah diganti data terverifikasi, dan kebijakan penyedia tile peta ditinjau.

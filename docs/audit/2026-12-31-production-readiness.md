@@ -85,8 +85,11 @@ guard `create-admin`), dan angka verifikasi di
   (`.github/workflows/ci.yml:38-46`) karena belum ada rilis perbaikan; aplikasi
   tidak memakai `ImageMath` dan menolak unggahan TIFF. Hapus ignore setelah
   Pillow merilis perbaikan.
-- **Rate limiter in-process**: hanya akurat untuk satu worker; sudah
-  didokumentasikan di README dan `docs/OPERATIONS.md`.
+- **Rate limiter multi-worker**: pembatas laju kini memakai penyimpanan
+  bersama di basis data (`rate_limit_buckets`, migrasi
+  `0007_rate_limit_buckets`), meng-hash kunci klien, membersihkan event
+  kedaluwarsa, dan fail-open dengan log peringatan bila basis data bermasalah.
+  Bukti TDD ada di `docs/tdd/rate-limiter-shared-store.tdd.md`.
 - **Kebijakan tile OpenStreetMap** dan penggantian data contoh dengan data
   terverifikasi tetap tugas operator sebelum go-live; tercantum di checklist.
 - **Verifikasi lingkungan target** (TLS/reverse proxy nyata, backup/restore
