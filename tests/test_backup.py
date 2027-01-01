@@ -422,6 +422,132 @@ def test_main_prune_cli_removes_old_backups_and_reports_errors(tmp_path, capsys)
     assert "Kesalahan:" in capsys.readouterr().err
 
 
+def test_backup_manifest_includes_integrity_checksums_without_upload_names(tmp_path):
+    db_path = tmp_path / "app.db"
+    uploads = tmp_path / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir()
+    (uploads / "foto-rahasia.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    manifest_text = (destination / "manifest.json").read_text(encoding="utf-8")
+    manifest = json.loads(manifest_text)
+    assert len(manifest["database_sha256"]) == 64
+    assert len(manifest["uploads_sha256"]) == 64
+    assert "foto-rahasia.jpg" not in manifest_text
+
+    kpf_backup.verify(destination)
+
+
+def test_verify_accepts_legacy_manifest_without_checksums(tmp_path):
+    backup_dir = tmp_path / "kpf-20260101-120000"
+    backup_dir.mkdir()
+    (backup_dir / "database.sqlite3").write_bytes(b"database-lama")
+    (backup_dir / "manifest.json").write_text(
+        json.dumps({"format": 1, "database": "sqlite", "uploads_included": False}),
+        encoding="utf-8",
+    )
+
+    assert kpf_backup.verify(backup_dir) is None
+
+
+def test_verify_rejects_tampered_database_and_uploads(tmp_path):
+    db_path = tmp_path / "app.db"
+    uploads = tmp_path / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir()
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    (destination / "uploads" / "foto.jpg").write_bytes(b"foto-diubah")
+    with pytest.raises(kpf_backup.BackupError, match="Checksum folder unggahan"):
+        kpf_backup.verify(destination)
+    (destination / "uploads" / "foto.jpg").write_bytes(b"foto-lama")
+
+    (destination / "database.sqlite3").write_bytes(b"database-diubah")
+    with pytest.raises(kpf_backup.BackupError, match="Checksum database"):
+        kpf_backup.verify(destination)
+
+
+def test_verify_rejects_missing_claimed_uploads_and_unknown_database(tmp_path):
+    db_path = tmp_path / "app.db"
+    uploads = tmp_path / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir()
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    for child in (destination / "uploads").iterdir():
+        child.unlink()
+    (destination / "uploads").rmdir()
+    with pytest.raises(kpf_backup.BackupError, match="Folder unggahan pada backup tidak ditemukan"):
+        kpf_backup.verify(destination)
+
+    manifest_path = destination / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["database"] = "mysql"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(kpf_backup.BackupError, match="Jenis database backup tidak dikenali"):
+        kpf_backup.verify(destination)
+
+
+def test_restore_rejects_corrupt_backup_before_overwriting_target(tmp_path):
+    db_path = tmp_path / "app.db"
+    uploads = tmp_path / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir()
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    _create_sqlite_db_extra(db_path, "target")
+    (uploads / "foto.jpg").write_bytes(b"foto-target")
+    (destination / "database.sqlite3").write_bytes(b"database-rusak")
+
+    with pytest.raises(kpf_backup.BackupError, match="Checksum database"):
+        kpf_backup.restore(destination, env, force=True)
+
+    assert _sqlite_names(db_path) == ["jalan", "target"]
+    assert (uploads / "foto.jpg").read_bytes() == b"foto-target"
+
+
+def test_restore_rejects_backup_with_missing_upload_directory(tmp_path):
+    db_path = tmp_path / "app.db"
+    uploads = tmp_path / "uploads"
+    _create_sqlite_db(db_path, ["jalan"])
+    uploads.mkdir()
+    (uploads / "foto.jpg").write_bytes(b"foto-lama")
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(uploads)}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    for child in (destination / "uploads").iterdir():
+        child.unlink()
+    (destination / "uploads").rmdir()
+
+    _create_sqlite_db_extra(db_path, "target")
+    with pytest.raises(kpf_backup.BackupError, match="Folder unggahan pada backup tidak ditemukan"):
+        kpf_backup.restore(destination, env, force=True)
+    assert _sqlite_names(db_path) == ["jalan", "target"]
+
+
+def test_main_verify_cli_reports_valid_and_corrupt_backups(tmp_path, capsys):
+    db_path = tmp_path / "app.db"
+    _create_sqlite_db(db_path, ["jalan"])
+    env = {"DATABASE_URL": f"sqlite:///{db_path.as_posix()}", "UPLOAD_DIR": str(tmp_path / "u")}
+    destination = kpf_backup.backup(tmp_path / "backup", env)
+
+    assert kpf_backup.main(["verify", str(destination)]) == 0
+    assert "Backup valid:" in capsys.readouterr().out
+
+    (destination / "database.sqlite3").write_bytes(b"rusak")
+    assert kpf_backup.main(["verify", str(destination)]) == 1
+    assert "Kesalahan:" in capsys.readouterr().err
+
+
 def test_backup_module_entrypoint_exits_with_status(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     _create_sqlite_db(db_path, ["jalan"])
