@@ -56,8 +56,9 @@ foldernya tidak ada.
   -> **2 passed**.
 - `ruff check .` bersih; `ruff format --check .` -> 62 file terformat.
 - Gap yang disengaja:
-  - Manifest format 1 lama tanpa checksum hanya diverifikasi keberadaan berkasnya;
-    checksum hanya tersedia untuk backup yang dibuat versi ini.
+  - Manifest format 1 lama tanpa checksum awalnya hanya diverifikasi keberadaan
+    berkasnya; pemeriksaan struktural (integritas SQLite / `pg_restore --list`)
+    ditambahkan kemudian di `docs/tdd/legacy-backup-verification.tdd.md`.
   - Checksum melindungi dari kerusakan/perubahan berkas, bukan dari manifest
     yang sengaja dipalsukan bersama berkasnya; lindungi folder backup dengan
     izin akses yang sesuai.
