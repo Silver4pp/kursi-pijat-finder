@@ -79,7 +79,9 @@ jobs:
     # schema-created, migrated, seeded, and writable with no SQLite fallback.
     # tests/test_postgres.py skips itself when KPF_TEST_DATABASE_URL is unset,
     # so the matrix jobs above stay on SQLite.
-    runs-on: ubuntu-latest
+    # Pinned to 24.04: ubuntu-latest (26.04) no longer ships postgresql-client-16,
+    # and pg_dump/pg_restore must match the postgres:16 service major version.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     services:
       postgres:

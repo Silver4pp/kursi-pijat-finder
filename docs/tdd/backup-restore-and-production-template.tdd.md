@@ -90,8 +90,10 @@ Tanggal: 2027-01-03. Baseline: `de521e7`.
   `--force`, restore dengan `--force`, verifikasi manifest lama lewat
   `pg_restore --list`, dan penolakan dump korup terhadap PostgreSQL sungguhan.
   Test di-skip bila `pg_dump`/`pg_restore` tidak ada di `PATH`; job CI
-  `postgres` memasang `postgresql-client-16` dan `scripts/pg_test.ps1`
-  menambahkan direktori alat PostgreSQL portable ke `PATH`.
+  `postgres` di-pin ke `ubuntu-24.04` dan memasang `postgresql-client-16`
+  agar sesuai dengan service `postgres:16` (`ubuntu-latest`/26.04 tidak lagi
+  menyediakan paket tersebut); `scripts/pg_test.ps1` menambahkan direktori
+  alat PostgreSQL portable ke `PATH`.
 - RED: setelah `--dbname` pada `pg_restore` di-revert, test gagal dengan
   `pg_restore: error: one of -d/--dbname and -f/--file must be specified`
   meski `PGDATABASE` ada di environment. Implementasi `app/backup.py` kini
