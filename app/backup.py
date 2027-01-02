@@ -290,13 +290,31 @@ def _database_backup_name(manifest: dict) -> str:
     raise BackupError("Jenis database backup tidak dikenali.")
 
 
+def _verify_legacy_database(database_file: Path, database_kind: str) -> None:
+    """Check a pre-checksum backup structurally since no reference hash exists."""
+    if database_kind == "sqlite":
+        try:
+            uri = f"{database_file.resolve().as_uri()}?mode=ro"
+            with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+                rows = conn.execute("PRAGMA integrity_check").fetchall()
+        except sqlite3.Error as exc:
+            raise BackupError(f"Berkas database SQLite pada backup rusak: {database_file}") from exc
+        if rows != [("ok",)]:
+            raise BackupError(f"Berkas database SQLite pada backup rusak: {database_file}")
+        return
+    _run_tool(["pg_restore", "--list", str(database_file)], {})
+
+
 def _verify_backup(backup_dir: Path, manifest: dict) -> tuple[Path, Path]:
     database_file = backup_dir / _database_backup_name(manifest)
     if not database_file.is_file():
         raise BackupError(f"Berkas database pada backup tidak ditemukan: {database_file}")
     expected_database = manifest.get("database_sha256")
-    if expected_database and _sha256_file(database_file) != expected_database:
-        raise BackupError(f"Checksum database backup tidak cocok: {database_file}")
+    if expected_database:
+        if _sha256_file(database_file) != expected_database:
+            raise BackupError(f"Checksum database backup tidak cocok: {database_file}")
+    else:
+        _verify_legacy_database(database_file, manifest["database"])
     uploads_source = backup_dir / UPLOADS_BACKUP_NAME
     if manifest.get("uploads_included"):
         if not uploads_source.is_dir():
