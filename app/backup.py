@@ -356,6 +356,7 @@ def restore(backup_dir: Path, env: Mapping[str, str], *, force: bool) -> None:
             previous_sqlite = _restore_sqlite(database_file, sqlite_target)
             sqlite_restored = True
         else:
+            pg_env = _postgres_env(url)
             _run_tool(
                 [
                     "pg_restore",
@@ -363,9 +364,11 @@ def restore(backup_dir: Path, env: Mapping[str, str], *, force: bool) -> None:
                     "--if-exists",
                     "--no-owner",
                     "--exit-on-error",
+                    "--dbname",
+                    pg_env["PGDATABASE"],
                     str(database_file),
                 ],
-                _postgres_env(url),
+                pg_env,
             )
         if staged_uploads is not None:
             _commit_uploads(staged_uploads, uploads_target)

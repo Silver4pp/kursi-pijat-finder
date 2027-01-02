@@ -190,6 +190,7 @@ def test_postgres_backup_and_restore_use_tools_without_url_in_argv(tmp_path, mon
         "--no-owner",
         "--exit-on-error",
     ]
+    assert restore_command[5:7] == ["--dbname", "kpf"]
     assert not any("rahasia" in arg or "postgresql://" in arg for arg in restore_command)
     assert restore_env["PGPASSWORD"] == "rahasia"
 
