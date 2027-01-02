@@ -81,10 +81,11 @@ guard `create-admin`), dan angka verifikasi di
 
 ## Risiko sisa dan tindak lanjut
 
-- **Pillow CVE-2026-137940** masih di-ignore di CI
-  (`.github/workflows/ci.yml:38-46`) karena belum ada rilis perbaikan; aplikasi
-  tidak memakai `ImageMath` dan menolak unggahan TIFF. Hapus ignore setelah
-  Pillow merilis perbaikan.
+- **Pillow CVE-2026-137940** sudah ditutup: Pillow dinaikkan dari 13.0.0 ke
+  13.1.0 (perpindahan pertama dari `last_affected: 13.0.0` pada OSV) di
+  `requirements.txt`/`requirements-dev.txt`, dan
+  `.github/workflows/ci.yml` kini menjalankan `pip_audit --strict` tanpa
+  `--ignore-vuln`.
 - **Rate limiter multi-worker**: pembatas laju kini memakai penyimpanan
   bersama di basis data (`rate_limit_buckets`, migrasi
   `0007_rate_limit_buckets`), meng-hash kunci klien, membersihkan event
