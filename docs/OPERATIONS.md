@@ -139,6 +139,15 @@ Catatan:
 - Aplikasi tidak menyediakan migrasi balik (*down migration*); bila rollback kode membutuhkan skema lama, pulihkan backup basis data yang sesuai.
 - Uji prosedur backup dan restore ini di lingkungan target sebelum go-live, termasuk memastikan folder cadangan berada di luar server atau volume yang ikut rusak.
 
+## Impor data massal CSV
+
+Admin dapat mengimpor data massal lewat halaman `/admin/import/spots` (wajib login admin dan token CSRF). Format mengikuti header ekspor `/admin/export/spots.csv` (21 kolom, urutan bebas), dengan tambahan kolom opsional `venue_address` dan `venue_opening_hours`. Berkas harus UTF-8 (BOM diperbolehkan), maksimal 2 MB dan 1000 baris data.
+
+- Seluruh baris divalidasi lebih dulu; galat ditampilkan per nomor baris dan satu galat saja membatalkan seluruh impor. Penyimpanan berjalan dalam satu transaksi sehingga tidak ada data parsial yang tersimpan.
+- Kolom wajib: `venue_name`, `venue_city`, `venue_category`, `venue_district`, `venue_lat`, `venue_lng`, `spot_name`, `spot_slug`, `floor`, `landmark`, `existence_status`, `access_codes`, `brand`, `chair_type`, `operator`, `quantity`, `cost_type`, `price_idr`, `duration_minutes`, `payment_methods`, dan `effective_from`. Kolom kosong yang boleh diisi bawaan: `existence_status` menjadi `ada`, `cost_type` menjadi `belum_diketahui`, dan `effective_from` menjadi tanggal impor. `access_codes` dan `payment_methods` dipisah dengan `;`.
+- Gedung dicocokkan berdasarkan nama dan kota; data gedung yang sudah ada tidak diubah. Gedung baru wajib menyertakan `venue_address` dan harus memakai kota/kategori yang dikenali serta koordinat dalam rentang Jakarta. Titik dicocokkan berdasarkan gedung dan `spot_slug` (atau nama titik bila slug kosong). Penempatan dicocokkan berdasarkan titik, merk, tipe kursi, operator, dan `effective_from`; merk, tipe kursi, dan operator baru dibuat otomatis.
+- Setiap impor sukses mencatat satu entri audit `spots_csv_imported` berisi jumlah gedung/titik/penempatan yang dibuat, diperbarui, atau tetap.
+
 ## Upgrade dan rollback
 
 1. Cadangkan basis data dan folder unggahan terlebih dahulu.
@@ -164,6 +173,7 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 | `/health` gagal atau HTTP 500 | Basis data tidak dapat dijangkau atau query gagal | Periksa layanan basis data, `DATABASE_URL`, dan log aplikasi |
 | Foto mengembalikan 404 padahal rating/titik ada | `UPLOAD_DIR` salah, volume tidak terpasang, atau backup tidak sinkron dengan basis data | Periksa path dan izin `UPLOAD_DIR`; pulihkan basis data dan folder unggahan dari titik backup yang sama |
 | Perubahan data tidak tampil setelah deploy | Proses lama masih berjalan atau cache/CDN menyimpan halaman | Pastikan proses baru sudah menggantikan proses lama dan periksa header cache halaman akun/admin (`no-store`) |
+| Impor CSV ditolak dengan `Baris N: ...` | Ada baris yang tidak lolos validasi atau kolom header tidak sesuai | Perbaiki baris bernomor lalu unggah ulang; tidak ada perubahan yang tersimpan dari berkas yang ditolak |
 
 ## Daftar periksa sebelum go-live
 
@@ -177,4 +187,4 @@ Untuk rollback: hentikan aplikasi, kembalikan kode versi sebelumnya, dan pulihka
 - [ ] `python -m app.cli cleanup` berjalan (manual atau terjadwal) dengan environment yang sama dan melaporkan jumlah pembersihan.
 - [ ] Pemantauan memanggil `/health` dan log dikumpulkan ke luar proses.
 - [ ] Semua worker aplikasi memakai `DATABASE_URL` yang sama sehingga tabel `rate_limit_buckets` dan batas laju berlaku bersama; jangan menjalankan beberapa worker SQLite tanpa memahami bahwa penulisan tetap diserialisasi basis data.
-- [ ] Data contoh sudah diganti data terverifikasi, dan kebijakan penyedia tile peta ditinjau.
+- [ ] Data contoh sudah diganti data terverifikasi (dapat memakai impor CSV admin `/admin/import/spots` setelah format dan isinya diperiksa), dan kebijakan penyedia tile peta ditinjau.

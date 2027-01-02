@@ -90,6 +90,11 @@ guard `create-admin`), dan angka verifikasi di
   `0007_rate_limit_buckets`), meng-hash kunci klien, membersihkan event
   kedaluwarsa, dan fail-open dengan log peringatan bila basis data bermasalah.
   Bukti TDD ada di `docs/tdd/rate-limiter-shared-store.tdd.md`.
+- **Impor data massal CSV**: admin dapat mengimpor gedung/titik/penempatan
+  lewat `/admin/import/spots` dengan validasi baris bernomor, transaksi
+  atomik, upsert idempoten, batas 2 MB/1000 baris, dan entri audit
+  `spots_csv_imported`. Bukti TDD ada di
+  `docs/tdd/admin-csv-import.tdd.md`.
 - **Kebijakan tile OpenStreetMap** dan penggantian data contoh dengan data
   terverifikasi tetap tugas operator sebelum go-live; tercantum di checklist.
 - **Verifikasi lingkungan target** (TLS/reverse proxy nyata, backup/restore

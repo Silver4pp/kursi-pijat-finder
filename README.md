@@ -13,7 +13,7 @@ Aplikasi web untuk mencari lokasi kursi pijat di Jakarta. Pengguna dapat melihat
 - Riwayat perubahan lokasi yang sudah disetujui.
 - Saran pencarian muncul saat mengetik (mengambil dari `/api/v1/suggest`).
 - Daftar hasil gedung dan antrean admin ditampilkan per halaman (10 item per halaman).
-- Admin dapat mengubah data gedung dari halaman detail gedung dan mengekspor titik kursi ke CSV (`/admin/export/spots.csv`).
+- Admin dapat mengubah data gedung dari halaman detail gedung, mengekspor titik kursi ke CSV (`/admin/export/spots.csv`), dan mengimpor data massal titik kursi dari CSV (`/admin/import/spots`) secara atomik.
 - Petugas dapat mengusulkan penutupan atau penggantian penempatan kursi; setelah disetujui admin, `effective_to` terisi dan penempatan lama tidak lagi tampil publik. Halaman admin menampilkan daftar penempatan berakhir.
 
 ## Teknologi
@@ -226,7 +226,7 @@ Aplikasi ini ditujukan untuk pengujian lokal, **belum siap dibuka ke publik**. A
 
 Fasilitas dengan akses terbatas (karyawan, penghuni, tamu undangan) tidak ditampilkan di halaman gedung, halaman detail titik, maupun saran pencarian. Fasilitas itu hanya muncul di hasil pencarian bila pengguna memilih filter akses yang sesuai atau mencari nama gedungnya secara langsung.
 
-Formulir penutupan dan penggantian penempatan kursi tersedia di ruang petugas, sedangkan impor data massal belum tersedia. Data contoh perlu diganti dengan data yang telah diperiksa sebelum digunakan sebagai informasi publik.
+Formulir penutupan dan penggantian penempatan kursi tersedia di ruang petugas. Impor data massal tersedia di halaman admin (`/admin/import/spots`) dengan kolom yang sama seperti hasil ekspor ditambah kolom opsional `venue_address` dan `venue_opening_hours`; berkas dibatasi 2 MB dan 1000 baris data, seluruh baris divalidasi lebih dulu, dan impor disimpan atomik (bila satu baris gagal, tidak ada perubahan yang tersimpan). Gedung lama dicocokkan berdasarkan nama dan kota tanpa mengubah datanya, sedangkan gedung baru wajib mengisi `venue_address`. Data contoh perlu diganti dengan data yang telah diperiksa sebelum digunakan sebagai informasi publik.
 
 ## Komponen pihak ketiga
 
