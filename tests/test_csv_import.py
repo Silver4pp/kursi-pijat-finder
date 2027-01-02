@@ -524,7 +524,7 @@ def test_admin_csv_import_rejects_invalid_row_values():
     admin_id = None
     with SessionLocal() as db:
         admin_id = db.scalar(select(models.User.id).where(models.User.email == "admin@example.com"))
-    columns = EXPORT_COLUMNS + OPTIONAL_COLUMNS
+    columns = EXPORT_COLUMNS + OPTIONAL_COLUMNS + ["effective_to", "delete_placement"]
     base = _row(prefix, venue_address="Jl. Impor Validasi No. 1")
     cases = [
         ({"venue_name": ""}, "Data wajib diisi: venue_name"),
@@ -546,6 +546,13 @@ def test_admin_csv_import_rejects_invalid_row_values():
         ({"cost_type": "gratisan"}, "Jenis biaya tidak dikenali"),
         ({"payment_methods": "bitcoin"}, "Metode pembayaran tidak dikenali"),
         ({"effective_from": "besok"}, "Tanggal berlaku (effective_from) tidak valid"),
+        ({"effective_to": "besok"}, "Tanggal berakhir (effective_to) tidak valid"),
+        (
+            {"effective_to": "2026-11-30"},
+            "Tanggal berakhir tidak boleh sebelum tanggal mulai penempatan",
+        ),
+        ({"delete_placement": "mungkin"}, "Kolom delete_placement hanya boleh kosong atau ya"),
+        ({"delete_placement": "ya"}, "Penempatan yang akan dihapus tidak ditemukan"),
     ]
     try:
         for overrides, expected in cases:
@@ -564,6 +571,201 @@ def test_admin_csv_import_rejects_invalid_row_values():
                     )
                     is None
                 )
+    finally:
+        _prefix_cleanup_names(prefix)
+
+
+def test_admin_csv_import_updates_existing_venue_and_preserves_missing_optional_columns():
+    prefix = _prefix()
+    venue_name = f"Venue Impor {prefix}"
+    columns = EXPORT_COLUMNS + OPTIONAL_COLUMNS
+    create_row = _row(
+        prefix,
+        venue_address="Jl. Alamat Lama No. 1",
+        venue_opening_hours="08:00-20:00",
+    )
+    update_row = _row(
+        prefix,
+        venue_category="perkantoran",
+        venue_district="Menteng",
+        venue_lat="-6,210000",
+        venue_lng="106,820000",
+        venue_address="Jl. Alamat Baru No. 2",
+        venue_opening_hours="10:00-22:00",
+    )
+    no_optional_row = _row(
+        prefix,
+        venue_category="hotel",
+        venue_district="Gambir",
+        venue_lat="-6.220000",
+        venue_lng="106.830000",
+    )
+    clear_row = _row(
+        prefix,
+        venue_category="hotel",
+        venue_district="Gambir",
+        venue_lat="-6.220000",
+        venue_lng="106.830000",
+        venue_address="",
+        venue_opening_hours="",
+    )
+
+    try:
+        with TestClient(app) as client:
+            _login(client, "admin@example.com", "Admin123!")
+            assert _post_import(client, _csv_bytes([create_row], columns)).status_code == 303
+
+            updated = _post_import(client, _csv_bytes([update_row], columns), follow_redirects=True)
+            assert updated.status_code == 200
+            assert "0 gedung baru" in updated.text
+            assert "1 gedung diperbarui" in updated.text
+
+            # The export header has no venue_address/venue_opening_hours; those
+            # fields keep their stored values while the rest of the venue updates.
+            sparse = _post_import(client, _csv_bytes([no_optional_row]), follow_redirects=True)
+            assert sparse.status_code == 200
+            assert "1 gedung diperbarui" in sparse.text
+            repeated = _post_import(client, _csv_bytes([no_optional_row]), follow_redirects=True)
+            assert repeated.status_code == 200
+            assert "0 gedung diperbarui" in repeated.text
+
+            cleared = _post_import(client, _csv_bytes([clear_row], columns), follow_redirects=True)
+            assert cleared.status_code == 200
+            assert "1 gedung diperbarui" in cleared.text
+
+        with SessionLocal() as db:
+            venue = db.scalar(select(models.Venue).where(models.Venue.name == venue_name))
+            assert venue is not None
+            assert venue.category == "hotel"
+            assert venue.district == "Gambir"
+            assert venue.latitude == pytest.approx(-6.22)
+            assert venue.longitude == pytest.approx(106.83)
+            assert venue.address == "Jl. Alamat Baru No. 2"
+            assert venue.opening_hours is None
+    finally:
+        _prefix_cleanup_names(prefix)
+
+
+def test_admin_csv_import_sets_and_clears_effective_to_without_dropping_when_column_absent():
+    prefix = _prefix()
+    columns = EXPORT_COLUMNS + OPTIONAL_COLUMNS
+    base_row = _row(prefix, venue_address="Jl. Impor Tutup No. 1")
+    first_row = dict(base_row, effective_to="2027-06-30")
+    later_row = dict(base_row, effective_to="2027-07-01")
+    cleared_row = dict(base_row, effective_to="")
+
+    try:
+        with TestClient(app) as client:
+            _login(client, "admin@example.com", "Admin123!")
+            assert (
+                _post_import(
+                    client, _csv_bytes([first_row], columns + ["effective_to"])
+                ).status_code
+                == 303
+            )
+
+            def stored_effective_to() -> date | None:
+                with SessionLocal() as db:
+                    spot = db.scalar(
+                        select(models.Spot).where(models.Spot.slug == f"titik-impor-{prefix}")
+                    )
+                    placement = db.scalar(
+                        select(models.Placement).where(models.Placement.spot_id == spot.id)
+                    )
+                    return placement.effective_to
+
+            assert stored_effective_to() == date(2027, 6, 30)
+
+            kept = _post_import(client, _csv_bytes([base_row], columns), follow_redirects=True)
+            assert kept.status_code == 200
+            assert "1 penempatan tetap" in kept.text
+            assert stored_effective_to() == date(2027, 6, 30)
+
+            changed = _post_import(
+                client,
+                _csv_bytes([later_row], columns + ["effective_to"]),
+                follow_redirects=True,
+            )
+            assert changed.status_code == 200
+            assert "1 penempatan diperbarui" in changed.text
+            assert stored_effective_to() == date(2027, 7, 1)
+
+            cleared = _post_import(
+                client,
+                _csv_bytes([cleared_row], columns + ["effective_to"]),
+                follow_redirects=True,
+            )
+            assert cleared.status_code == 200
+            assert "1 penempatan diperbarui" in cleared.text
+            assert stored_effective_to() is None
+
+            repeated = _post_import(
+                client,
+                _csv_bytes([cleared_row], columns + ["effective_to"]),
+                follow_redirects=True,
+            )
+            assert repeated.status_code == 200
+            assert "1 penempatan tetap" in repeated.text
+    finally:
+        _prefix_cleanup_names(prefix)
+
+
+def test_admin_csv_import_deletes_placement_without_history_and_rejects_historical_one():
+    prefix = _prefix()
+    columns = EXPORT_COLUMNS + OPTIONAL_COLUMNS
+    base_row = _row(prefix, venue_address="Jl. Impor Hapus No. 1")
+    delete_columns = columns + ["delete_placement"]
+    delete_row = dict(base_row, delete_placement="ya")
+
+    try:
+        with TestClient(app) as client:
+            _login(client, "admin@example.com", "Admin123!")
+            assert _post_import(client, _csv_bytes([base_row], columns)).status_code == 303
+
+            with SessionLocal() as db:
+                spot = db.scalar(
+                    select(models.Spot).where(models.Spot.slug == f"titik-impor-{prefix}")
+                )
+                placement = db.scalar(
+                    select(models.Placement).where(models.Placement.spot_id == spot.id)
+                )
+                placement_id = placement.id
+                db.add(
+                    models.PublicChangeEvent(
+                        spot_id=spot.id,
+                        placement_id=placement.id,
+                        event_type="placement_closed",
+                        summary="Uji riwayat penempatan",
+                    )
+                )
+                db.commit()
+
+            blocked = _post_import(client, _csv_bytes([delete_row], delete_columns))
+            assert blocked.status_code == 400
+            assert "tidak dapat dihapus" in blocked.text
+            assert "effective_to" in blocked.text
+            with SessionLocal() as db:
+                assert db.get(models.Placement, placement_id) is not None
+                event = db.scalar(
+                    select(models.PublicChangeEvent).where(
+                        models.PublicChangeEvent.placement_id == placement_id
+                    )
+                )
+                db.delete(event)
+                db.commit()
+
+            deleted = _post_import(
+                client, _csv_bytes([delete_row], delete_columns), follow_redirects=True
+            )
+            assert deleted.status_code == 200
+            assert "1 penempatan dihapus" in deleted.text
+
+        with SessionLocal() as db:
+            assert db.get(models.Placement, placement_id) is None
+            assert (
+                db.scalar(select(models.Venue).where(models.Venue.name == f"Venue Impor {prefix}"))
+                is not None
+            )
     finally:
         _prefix_cleanup_names(prefix)
 
@@ -595,9 +797,13 @@ def test_admin_csv_import_round_trips_admin_export():
             response = _post_import(client, round_trip, follow_redirects=True)
             assert response.status_code == 200
             assert "Impor selesai" in response.text
-            assert "0 gedung baru, 0 titik baru, 0 titik diperbarui, " in response.text
-            assert "0 penempatan baru, 0 penempatan diperbarui, 1 penempatan tetap" in (
-                response.text
+            assert (
+                "0 gedung baru, 0 gedung diperbarui, 0 titik baru, 0 titik diperbarui, "
+                in response.text
+            )
+            assert (
+                "0 penempatan baru, 0 penempatan diperbarui, 0 penempatan dihapus, "
+                "1 penempatan tetap" in response.text
             )
     finally:
         _prefix_cleanup_names(prefix)
