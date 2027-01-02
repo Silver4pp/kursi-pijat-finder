@@ -93,9 +93,10 @@ guard `create-admin`), dan angka verifikasi di
   Bukti TDD ada di `docs/tdd/rate-limiter-shared-store.tdd.md`.
 - **Impor data massal CSV**: admin dapat mengimpor gedung/titik/penempatan
   lewat `/admin/import/spots` dengan validasi baris bernomor, transaksi
-  atomik, upsert idempoten, batas 2 MB/1000 baris, dan entri audit
-  `spots_csv_imported`. Bukti TDD ada di
-  `docs/tdd/admin-csv-import.tdd.md`.
+  atomik, upsert idempoten, batas 2 MB/1000 baris, pembaruan gedung lama,
+  pengaturan/penghapusan `effective_to`, penghapusan penempatan tanpa riwayat
+  lewat `delete_placement`, dan entri audit `spots_csv_imported`. Bukti TDD
+  ada di `docs/tdd/admin-csv-import.tdd.md`.
 - **Kebijakan tile OpenStreetMap** dan penggantian data contoh dengan data
   terverifikasi tetap tugas operator sebelum go-live; tercantum di checklist.
 - **Verifikasi lingkungan target** (TLS/reverse proxy nyata, backup/restore
@@ -112,13 +113,17 @@ guard `create-admin`), dan angka verifikasi di
   pembersihan terjadwal
   `python -m app.cli cleanup` (`docs/tdd/cleanup-cli.tdd.md`), dan smoke test
   `python -m app.verify_deploy`
-  (`docs/tdd/deploy-verification-script.tdd.md`) sudah tersedia dan teruji;
-  semuanya memakai mock/HTTP lokal di CI. Uji dengan `pg_dump`/`pg_restore`
-  sungguhan dan `verify_deploy` terhadap URL HTTPS target tetap perlu
-  dijalankan operator di server target. Enkripsi backup, salinan ke
-  penyimpanan luar, dan penjadwalan `python -m app.cli cleanup` maupun
-  `python -m app.backup prune` tetap diatur operator karena aplikasi tidak
-  menyediakan cron internal.
+  (`docs/tdd/deploy-verification-script.tdd.md`) sudah tersedia dan teruji.
+  Round-trip nyata `pg_dump`/`pg_restore` (backup, verifikasi, penolakan
+  restore tanpa `--force`, restore, manifest lama lewat `pg_restore --list`,
+  dan dump korup) kini diuji terhadap PostgreSQL 16.9 di
+  `tests/test_postgres.py::test_backup_verify_and_restore_roundtrip_on_postgres`
+  melalui job CI `postgres` dan `scripts/pg_test.ps1`; uji ini menemukan dan
+  memperbaiki `pg_restore` yang sebelumnya tidak menerima `--dbname`.
+  `verify_deploy` terhadap URL HTTPS target tetap perlu dijalankan operator di
+  server target. Enkripsi backup, salinan ke penyimpanan luar, dan penjadwalan
+  `python -m app.cli cleanup` maupun `python -m app.backup prune` tetap diatur
+  operator karena aplikasi tidak menyediakan cron internal.
 - **By-design dipertahankan**: filter private-only, staf melihat foto internal
   lewat `serve_photo`, cookie CSRF tidak dirotasi saat logout, venue tetap
   menampilkan spot `tidak_ada`, `delete_rating` tanpa cek placement, penutupan

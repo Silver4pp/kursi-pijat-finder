@@ -69,11 +69,35 @@ Tindak lanjut yang dipilih pengguna setelah daftar backlog go-live:
   -> **2 passed**.
 - `ruff check .` bersih; `ruff format --check .` -> 56 file terformat.
 - Gap yang disengaja:
-  - Pemanggilan `pg_dump`/`pg_restore` diuji dengan mock; alat PostgreSQL
-    sungguhan belum dijalankan di lingkungan target.
+  - Pemanggilan `pg_dump`/`pg_restore` awalnya diuji dengan mock; round-trip
+    nyata terhadap PostgreSQL 16.9 kini ditambahkan di
+    `tests/test_postgres.py::test_backup_verify_and_restore_roundtrip_on_postgres`
+    (commit `2668956` dan perbaikan `--dbname` pada `pg_restore` di `b705704`).
+    Uji backup/restore pada server target tetap item checklist go-live.
   - Restore tidak atomik antara basis data dan folder unggahan; operator harus
     menghentikan aplikasi sebelum restore (didokumentasikan di
     `docs/OPERATIONS.md`).
-  - Belum ada retensi/pembersihan backup lama, enkripsi backup, atau unggah
-    otomatis ke penyimpanan luar; operator mengatur itu di luar aplikasi.
-  - Uji backup/restore pada server target tetap item checklist go-live.
+  - Belum ada enkripsi backup atau unggah otomatis ke penyimpanan luar;
+    operator mengatur itu di luar aplikasi (retensi sudah tersedia lewat
+    `python -m app.backup prune`).
+
+## Tindak lanjut: uji round-trip PostgreSQL nyata
+
+Tanggal: 2027-01-03. Baseline: `de521e7`.
+
+- Test `tests/test_postgres.py::test_backup_verify_and_restore_roundtrip_on_postgres`
+  menjalankan backup, verifikasi manifest/checksum, penolakan restore tanpa
+  `--force`, restore dengan `--force`, verifikasi manifest lama lewat
+  `pg_restore --list`, dan penolakan dump korup terhadap PostgreSQL sungguhan.
+  Test di-skip bila `pg_dump`/`pg_restore` tidak ada di `PATH`; job CI
+  `postgres` memasang `postgresql-client-16` dan `scripts/pg_test.ps1`
+  menambahkan direktori alat PostgreSQL portable ke `PATH`.
+- RED: setelah `--dbname` pada `pg_restore` di-revert, test gagal dengan
+  `pg_restore: error: one of -d/--dbname and -f/--file must be specified`
+  meski `PGDATABASE` ada di environment. Implementasi `app/backup.py` kini
+  meneruskan `--dbname pg_env["PGDATABASE"]` sebelum path dump (tanpa URL atau
+  kata sandi di argumen); `tests/test_backup.py` mengunci argumen tersebut.
+- GREEN: test PostgreSQL targeted **1 passed**; suite PostgreSQL penuh
+  **423 passed, 2 deselected** (PostgreSQL 16.9 port 5433);
+  `pip_audit -r requirements.txt -r requirements-dev.txt --strict` ->
+  `No known vulnerabilities found` setelah Pillow 13.1.0.

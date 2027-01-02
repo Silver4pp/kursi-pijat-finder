@@ -63,13 +63,15 @@ idempoten untuk gedung/titik/penempatan, dan mencatat satu entri audit
 - `ruff check .` -> All checks passed; `ruff format --check .` -> 66 files already formatted.
 - Gap yang disengaja:
   - Impor hanya membuat/memperbarui gedung terbit, titik terbit, dan penempatan
-    terbit; tidak mendukung unggah foto, penutupan `effective_to`, perubahan
-    status dukungan area tubuh, atau pengubahan data gedung yang sudah ada.
+    terbit; tidak mendukung unggah foto atau perubahan status dukungan area
+    tubuh.
   - Gedung lama dicocokkan berdasarkan nama dan kota; bila ada lebih dari satu
     gedung dengan nama dan kota sama, yang pertama dipilih. Gedung baru wajib
-    mengisi `venue_address`.
+    mengisi `venue_address`; alamat kosong pada gedung lama mempertahankan
+    alamat lama.
   - Penempatan dicocokkan berdasarkan titik, merk, tipe kursi, operator, dan
-    `effective_from`; impor tidak menghapus penempatan yang tidak ada di berkas.
+    `effective_from`; impor tidak menghapus penempatan yang tidak ada di berkas
+    kecuali barisnya memakai `delete_placement=ya`.
   - Nomor baris pada pesan galat dihitung dari baris CSV tidak kosong (baris
     kosong dilewati).
 
@@ -78,3 +80,32 @@ idempoten untuk gedung/titik/penempatan, dan mencatat satu entri audit
 Perubahan test di-commit pada `0306d62`, implementasi pada `adf5f20`, dan
 dokumentasi/laporan TDD ini di-commit terpisah setelahnya pada branch
 `silver4sh-dev`.
+
+## Tindak lanjut: pembaruan gedung, `effective_to`, dan penghapusan penempatan
+
+Tanggal: 2027-01-03. Baseline: `b705704`. Test di-commit pada `1b86eb7`,
+implementasi pada `dca4c7f`.
+
+User journeys tambahan:
+
+1. Sebagai admin, saya ingin impor massal memperbarui kategori, distrik, dan
+   koordinat gedung lama, sementara `venue_address` dan `venue_opening_hours`
+   hanya berubah bila kolom opsionalnya ada.
+2. Sebagai admin, saya ingin mengatur atau mengosongkan `effective_to`
+   penempatan lewat CSV tanpa menimpa nilai lama saat kolom itu tidak ada.
+3. Sebagai admin, saya ingin menghapus penempatan yang keliru lewat
+   `delete_placement=ya`, tetapi penempatan berriwayat ditolak dan harus
+   ditutup dengan `effective_to`.
+
+| # | Ringkasan eksekusi | Validasi yang dijalankan | Bukti RED | Bukti GREEN |
+|---|---|---|---|---|
+| 1 | Menambah test pembaruan gedung lama, `effective_to` (atur/pertahankan/kosongkan), `delete_placement` (tolak berriwayat, hapus tanpa riwayat), validasi baris baru, dan hitungan pesan route | `pytest -q tests/test_csv_import.py -p no:cacheprovider` | **5 failed, 6 passed**: kolom `effective_to`/`delete_placement` ditolak, gedung lama tidak diperbarui, pesan route belum memuat `gedung diperbarui`/`penempatan dihapus` | **11 passed** setelah implementasi |
+| 2 | Memperluas `_import_venue` dan `_import_placement` di `app/services.py`, menambah hitungan `venues_updated`/`placements_deleted`, memperbarui pesan route `app/routes/admin.py`, dan teks `app/templates/admin_import.html` | full pytest + coverage, `scripts/pg_test.ps1`, E2E | Sama seperti di atas | **412 passed, 11 skipped, 2 deselected**, coverage **100%** (3404 statement); PostgreSQL **423 passed, 2 deselected**; E2E **2 passed** |
+| 3 | Memperbarui `README.md`, `docs/OPERATIONS.md`, `docs/audit/2026-12-31-production-readiness.md`, dan laporan ini | Review dokumen + `ruff check .` + `ruff format --check .` | — | All checks passed; 68 files already formatted |
+
+| # | Yang dijamin | Test file / nama | Jenis | Hasil | Bukti |
+|---|---|---|---|---|---|
+| 9 | Impor memperbarui gedung lama (kategori, distrik, koordinat, alamat/jam buka bila kolom opsional ada), mempertahankan nilai saat kolom opsional tidak ada, menghitung `gedung diperbarui` idempoten | `tests/test_csv_import.py::test_admin_csv_import_updates_existing_venue_and_preserves_missing_optional_columns` | integration | PASS | pytest target |
+| 10 | `effective_to` dapat diisi, dipertahankan saat kolom tidak ada, diubah, dan dikosongkan tanpa menambah penempatan baru | `tests/test_csv_import.py::test_admin_csv_import_sets_and_clears_effective_to_without_dropping_when_column_absent` | integration | PASS | pytest target |
+| 11 | `delete_placement=ya` menghapus penempatan tanpa riwayat, menolak penempatan berriwayat dengan arahan `effective_to`, dan validasi nilai/tanggal terpenuhi | `tests/test_csv_import.py::test_admin_csv_import_deletes_placement_without_history_and_rejects_historical_one`, `::test_admin_csv_import_rejects_invalid_row_values` | integration/unit | PASS | pytest target |
+| 12 | Round-trip ekspor mempertahankan penempatan dan pesan ringkasan menampilkan seluruh hitungan termasuk dihapus | `tests/test_csv_import.py::test_admin_csv_import_round_trips_admin_export` | integration | PASS | pytest target |
