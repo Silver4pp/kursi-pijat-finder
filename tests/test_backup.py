@@ -444,13 +444,78 @@ def test_backup_manifest_includes_integrity_checksums_without_upload_names(tmp_p
 def test_verify_accepts_legacy_manifest_without_checksums(tmp_path):
     backup_dir = tmp_path / "kpf-20260101-120000"
     backup_dir.mkdir()
-    (backup_dir / "database.sqlite3").write_bytes(b"database-lama")
+    _create_sqlite_db(backup_dir / "database.sqlite3", ["lama"])
     (backup_dir / "manifest.json").write_text(
         json.dumps({"format": 1, "database": "sqlite", "uploads_included": False}),
         encoding="utf-8",
     )
 
     assert kpf_backup.verify(backup_dir) is None
+
+
+def _write_legacy_manifest(backup_dir: Path, database: str) -> None:
+    (backup_dir / "manifest.json").write_text(
+        json.dumps({"format": 1, "database": database, "uploads_included": False}),
+        encoding="utf-8",
+    )
+
+
+def test_verify_and_restore_reject_legacy_sqlite_backup_that_is_not_a_database(tmp_path):
+    backup_dir = tmp_path / "kpf-20260101-120000"
+    backup_dir.mkdir()
+    (backup_dir / "database.sqlite3").write_bytes(b"bukan database sqlite")
+    _write_legacy_manifest(backup_dir, "sqlite")
+
+    with pytest.raises(kpf_backup.BackupError, match="SQLite pada backup rusak"):
+        kpf_backup.verify(backup_dir)
+
+    db_path = tmp_path / "app.db"
+    _create_sqlite_db(db_path, ["target"])
+    env = {
+        "DATABASE_URL": f"sqlite:///{db_path.as_posix()}",
+        "UPLOAD_DIR": str(tmp_path / "uploads"),
+    }
+    with pytest.raises(kpf_backup.BackupError, match="SQLite pada backup rusak"):
+        kpf_backup.restore(backup_dir, env, force=True)
+    assert _sqlite_names(db_path) == ["target"]
+
+
+def test_verify_rejects_legacy_sqlite_backup_failing_integrity_check(tmp_path):
+    backup_dir = tmp_path / "kpf-20260101-120000"
+    backup_dir.mkdir()
+    database_file = backup_dir / "database.sqlite3"
+    _create_sqlite_db(database_file, ["jalan"])
+    corrupted = bytearray(database_file.read_bytes())
+    corrupted[32:36] = (2).to_bytes(4, "big")
+    database_file.write_bytes(bytes(corrupted))
+    _write_legacy_manifest(backup_dir, "sqlite")
+
+    with pytest.raises(kpf_backup.BackupError, match="SQLite pada backup rusak"):
+        kpf_backup.verify(backup_dir)
+
+
+def test_verify_checks_legacy_postgres_backup_with_pg_restore_list(tmp_path, monkeypatch):
+    backup_dir = tmp_path / "kpf-20260101-120000"
+    backup_dir.mkdir()
+    dump_file = backup_dir / "database.dump"
+    dump_file.write_bytes(b"dump-lama")
+    _write_legacy_manifest(backup_dir, "postgresql")
+    calls: list[list[str]] = []
+
+    def ok_run(command, env, capture_output, text, check):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "Archive created\n", "")
+
+    monkeypatch.setattr(kpf_backup.subprocess, "run", ok_run)
+    assert kpf_backup.verify(backup_dir) is None
+    assert calls == [["pg_restore", "--list", str(dump_file)]]
+
+    def failed_run(command, env, capture_output, text, check):
+        return subprocess.CompletedProcess(command, 1, "", "invalid archive\n")
+
+    monkeypatch.setattr(kpf_backup.subprocess, "run", failed_run)
+    with pytest.raises(kpf_backup.BackupError, match="pg_restore gagal: invalid archive"):
+        kpf_backup.verify(backup_dir)
 
 
 def test_verify_rejects_tampered_database_and_uploads(tmp_path):
