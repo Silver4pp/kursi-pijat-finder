@@ -30,7 +30,7 @@ CSRF_COOKIE = "kpf_csrf"
 ANON_COOKIE = "kpf_anon"
 FLASH_COOKIE = "kpf_flash"
 
-CITIES = ["Jakarta Pusat", "Jakarta Selatan", "Jakarta Barat", "Jakarta Timur", "Jakarta Utara"]
+CITIES = services.CITIES
 CATEGORIES = services.CATEGORY_LABELS
 CHANGE_KIND_LABELS = {
     "create_location": "Lokasi baru",

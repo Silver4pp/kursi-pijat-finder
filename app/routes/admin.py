@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
+from starlette.datastructures import UploadFile
 
 from .. import models, services
 from ..db import get_db
@@ -559,6 +560,83 @@ def admin_export_spots_csv(request: Request, db: Session = Depends(get_db)):
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+def _render_import_form(request: Request, db: Session, errors: list[str]):
+    return render(
+        request,
+        "admin_import.html",
+        {
+            "errors": errors,
+            "columns": services.CSV_IMPORT_COLUMNS,
+            "optional_columns": services.CSV_IMPORT_OPTIONAL_COLUMNS,
+            "max_bytes": services.MAX_CSV_IMPORT_BYTES,
+            "max_rows": services.MAX_CSV_IMPORT_ROWS,
+        },
+        db,
+        400,
+    )
+
+
+@router.get("/admin/import/spots")
+def admin_import_spots_form(request: Request, db: Session = Depends(get_db)):
+    user, response = require_user(request, db, roles={"admin"})
+    if response:
+        return response
+    return render(
+        request,
+        "admin_import.html",
+        {
+            "errors": [],
+            "columns": services.CSV_IMPORT_COLUMNS,
+            "optional_columns": services.CSV_IMPORT_OPTIONAL_COLUMNS,
+            "max_bytes": services.MAX_CSV_IMPORT_BYTES,
+            "max_rows": services.MAX_CSV_IMPORT_ROWS,
+        },
+        db,
+    )
+
+
+@router.post("/admin/import/spots")
+async def admin_import_spots(request: Request, db: Session = Depends(get_db)):
+    user, response = require_user(request, db, roles={"admin"})
+    if response:
+        return response
+    form = await request.form()
+    check_csrf(request, str(form.get("csrf_token") or ""))
+    upload = form.get("file")
+    if not isinstance(upload, UploadFile) or not upload.filename:
+        return _render_import_form(request, db, ["Pilih berkas CSV yang akan diimpor."])
+    data = await upload.read(services.MAX_CSV_IMPORT_BYTES + 1)
+    if len(data) > services.MAX_CSV_IMPORT_BYTES:
+        limit_mb = services.MAX_CSV_IMPORT_BYTES // (1024 * 1024)
+        return _render_import_form(
+            request, db, [f"Berkas CSV terlalu besar (maksimal {limit_mb} MB)."]
+        )
+    try:
+        counts = services.import_spots_csv(db, data, user.id)
+        db.commit()
+    except services.CsvImportError as exc:
+        return _render_import_form(request, db, exc.errors)
+    except (ValueError, KeyError, TypeError, AttributeError, DataError, IntegrityError):
+        db.rollback()
+        logger.exception("Gagal mengimpor CSV titik")
+        return _render_import_form(
+            request,
+            db,
+            [
+                "Impor belum dapat disimpan karena datanya tidak valid. "
+                "Tidak ada perubahan yang tersimpan."
+            ],
+        )
+    message = (
+        f"Impor selesai: {counts['venues_created']} gedung baru, "
+        f"{counts['spots_created']} titik baru, {counts['spots_updated']} titik diperbarui, "
+        f"{counts['placements_created']} penempatan baru, "
+        f"{counts['placements_updated']} penempatan diperbarui, "
+        f"{counts['placements_unchanged']} penempatan tetap."
+    )
+    return redirect_with_flash("/admin/import/spots", message)
 
 
 @router.get("/admin/master-tipe")

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Impor CSV titik kursi{% endblock %}
+{% block content %}
+<section class="page-head narrow">
+  <a class="back-link" href="/admin">Kembali ke halaman admin</a>
+  <p class="eyebrow">Admin</p>
+  <h1>Impor CSV titik kursi</h1>
+  <p>Unggah CSV dengan format yang sama seperti hasil ekspor admin. Impor bersifat atomik: bila ada baris yang gagal, tidak ada data yang disimpan. Gedung lama dicocokkan berdasarkan nama dan kota; titik dicocokkan berdasarkan slug (atau nama bila slug kosong); penempatan dicocokkan berdasarkan titik, merk, tipe, operator, dan tanggal berlaku.</p>
+</section>
+
+{% if errors %}
+<p class="notice warn" role="alert">Impor ditolak. Perbaiki kesalahan berikut lalu unggah ulang:</p>
+<ul class="notice warn" role="alert">
+  {% for error in errors %}<li>{{ error }}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<form method="post" action="/admin/import/spots" enctype="multipart/form-data" class="form-sheet narrow">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label><span>Berkas CSV (UTF-8, maksimal {{ max_bytes // (1024 * 1024) }} MB, {{ max_rows }} baris data)</span><input type="file" name="file" accept=".csv,text/csv" required></label>
+  <p class="muted">Kolom wajib mengikuti ekspor admin: {{ columns|join(', ') }}.</p>
+  <p class="muted">Kolom opsional: {{ optional_columns|join(', ') }}. Isi <code>venue_address</code> untuk gedung baru; gedung yang sudah ada tidak diubah datanya.</p>
+  <button class="button primary" type="submit">{{ icon('pencil') }} Impor CSV</button>
+</form>
+{% endblock %}

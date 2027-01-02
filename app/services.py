@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import logging
 import math
@@ -20,6 +22,50 @@ logger = logging.getLogger("kpf")
 # many approved ratings back it.
 RATING_VISIBILITY_MIN = 5
 MAX_INTEGER_FIELD = 2_147_483_647
+
+CITIES = [
+    "Jakarta Pusat",
+    "Jakarta Selatan",
+    "Jakarta Barat",
+    "Jakarta Timur",
+    "Jakarta Utara",
+]
+
+CSV_IMPORT_COLUMNS = [
+    "venue_name",
+    "venue_city",
+    "venue_category",
+    "venue_district",
+    "venue_lat",
+    "venue_lng",
+    "spot_name",
+    "spot_slug",
+    "floor",
+    "landmark",
+    "existence_status",
+    "access_codes",
+    "brand",
+    "chair_type",
+    "operator",
+    "quantity",
+    "cost_type",
+    "price_idr",
+    "duration_minutes",
+    "payment_methods",
+    "effective_from",
+]
+CSV_IMPORT_OPTIONAL_COLUMNS = ["venue_address", "venue_opening_hours"]
+MAX_CSV_IMPORT_BYTES = 2 * 1024 * 1024
+MAX_CSV_IMPORT_ROWS = 1000
+
+
+class CsvImportError(ValueError):
+    """CSV import rejection carrying every human-readable header/row error."""
+
+    def __init__(self, errors: list[str]):
+        super().__init__("; ".join(errors))
+        self.errors = list(errors)
+
 
 # Maximum lengths mirrored from the String columns in models.py. Checking them
 # in the service layer keeps oversized proposal payloads from failing later on
@@ -631,6 +677,32 @@ def validate_placement_selection(
     return brand, chair_type
 
 
+def _get_or_create_chair_type(db: Session, brand: models.Brand, type_name: str) -> models.ChairType:
+    type_name = str(type_name).strip()
+    chair_type = db.scalar(
+        select(models.ChairType).where(
+            models.ChairType.brand_id == brand.id, models.ChairType.name == type_name
+        )
+    )
+    if chair_type is None:
+        chair_type = models.ChairType(
+            brand_id=brand.id,
+            name=type_name,
+            slug=unique_slug(db, models.ChairType, type_name),
+        )
+        db.add(chair_type)
+        db.flush()
+        for area in db.scalars(select(models.BodyArea)).all():
+            db.add(
+                models.ChairTypeBodyArea(
+                    chair_type_id=chair_type.id,
+                    body_area_id=area.id,
+                    support_status="belum_dikonfirmasi",
+                )
+            )
+    return chair_type
+
+
 def _create_placement(
     db: Session, spot_id: str, placement_data: dict, effective_from: date
 ) -> models.Placement:
@@ -644,28 +716,7 @@ def _create_placement(
     if chair_type is not None:
         brand = brand or chair_type.brand
     elif brand and placement_data.get("chair_type_name"):
-        type_name = str(placement_data["chair_type_name"]).strip()
-        chair_type = db.scalar(
-            select(models.ChairType).where(
-                models.ChairType.brand_id == brand.id, models.ChairType.name == type_name
-            )
-        )
-        if chair_type is None:
-            chair_type = models.ChairType(
-                brand_id=brand.id,
-                name=type_name,
-                slug=unique_slug(db, models.ChairType, type_name),
-            )
-            db.add(chair_type)
-            db.flush()
-            for area in db.scalars(select(models.BodyArea)).all():
-                db.add(
-                    models.ChairTypeBodyArea(
-                        chair_type_id=chair_type.id,
-                        body_area_id=area.id,
-                        support_status="belum_dikonfirmasi",
-                    )
-                )
+        chair_type = _get_or_create_chair_type(db, brand, placement_data["chair_type_name"])
     operator = get_or_create_named(db, models.Operator, placement_data.get("operator_name"))
     payment_methods = placement_data.get("payment_methods") or []
     if not isinstance(payment_methods, (list, tuple)):
@@ -1032,6 +1083,306 @@ def apply_placement_change(db: Session, change_request: models.ChangeRequest, ad
         },
     )
     return spot
+
+
+def _parse_import_csv(content: bytes) -> tuple[list[str], list[tuple[int, list[str]]]]:
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise CsvImportError(["Berkas CSV harus memakai encoding UTF-8."]) from exc
+    reader = csv.reader(io.StringIO(text, newline=""))
+    lines = [row for row in reader if any(cell.strip() for cell in row)]
+    if not lines:
+        raise CsvImportError(["Berkas CSV kosong."])
+    header = [cell.strip() for cell in lines[0]]
+    allowed = CSV_IMPORT_COLUMNS + CSV_IMPORT_OPTIONAL_COLUMNS
+    header_errors = []
+    missing = [column for column in CSV_IMPORT_COLUMNS if column not in header]
+    if missing:
+        header_errors.append("Kolom wajib tidak ditemukan: " + ", ".join(missing))
+    unknown = [column for column in header if column not in allowed]
+    if unknown:
+        header_errors.append("Kolom tidak dikenali: " + ", ".join(unknown))
+    duplicates = sorted({column for column in header if header.count(column) > 1})
+    if duplicates:
+        header_errors.append("Kolom CSV duplikat: " + ", ".join(duplicates))
+    if header_errors:
+        raise CsvImportError(header_errors)
+    data_rows = lines[1:]
+    if not data_rows:
+        raise CsvImportError(["Berkas CSV tidak berisi baris data."])
+    if len(data_rows) > MAX_CSV_IMPORT_ROWS:
+        raise CsvImportError([f"Berkas CSV maksimal {MAX_CSV_IMPORT_ROWS} baris data."])
+    parsed = []
+    shape_errors = []
+    for number, cells in enumerate(data_rows, start=2):
+        if len(cells) != len(header):
+            shape_errors.append(f"Baris {number}: jumlah kolom tidak sesuai header.")
+            continue
+        parsed.append((number, [cell.strip() for cell in cells]))
+    if shape_errors:
+        raise CsvImportError(shape_errors)
+    return header, parsed
+
+
+def _import_venue(db: Session, row: dict, counts: dict) -> models.Venue:
+    venue_name = row["venue_name"]
+    venue_city = row["venue_city"]
+    venue_category = row["venue_category"]
+    if venue_category not in CATEGORY_LABELS:
+        raise ValueError("Kategori venue tidak dikenali")
+    if venue_city not in CITIES:
+        raise ValueError("Kota venue tidak dikenali")
+    latitude = _coordinate(row["venue_lat"], "lintang")
+    longitude = _coordinate(row["venue_lng"], "bujur")
+    if not -7.0 <= latitude <= -5.0 or not 105.0 <= longitude <= 108.0:
+        raise ValueError("Koordinat venue berada di luar rentang Jakarta yang diharapkan.")
+    venue = db.scalars(
+        select(models.Venue).where(
+            models.Venue.name == venue_name,
+            models.Venue.admin_city == venue_city,
+        )
+    ).first()
+    if venue is not None:
+        return venue
+    address = row.get("venue_address", "")
+    if not address:
+        raise ValueError("Alamat venue wajib diisi untuk gedung baru (kolom venue_address).")
+    venue = models.Venue(
+        name=venue_name,
+        slug=unique_slug(db, models.Venue, venue_name),
+        category=venue_category,
+        address=address,
+        admin_city=venue_city,
+        district=row.get("venue_district") or None,
+        latitude=latitude,
+        longitude=longitude,
+        opening_hours=row.get("venue_opening_hours") or None,
+        is_published=True,
+    )
+    db.add(venue)
+    db.flush()
+    counts["venues_created"] += 1
+    return venue
+
+
+def _import_spot(db: Session, venue: models.Venue, row: dict, counts: dict) -> models.Spot:
+    spot_name = row["spot_name"]
+    spot_slug = row.get("spot_slug", "")
+    if len(spot_slug) > 220:
+        raise ValueError("Kolom spot_slug maksimal 220 karakter")
+    existence_status = row.get("existence_status") or "ada"
+    if existence_status not in EXISTENCE_STATUSES:
+        raise ValueError("Status keberadaan tidak dikenali")
+    access_groups = _resolve_access_groups(db, row.get("access_codes", "").split(";"))
+    existing = None
+    if spot_slug:
+        existing = db.scalar(
+            select(models.Spot).where(
+                models.Spot.venue_id == venue.id, models.Spot.slug == spot_slug
+            )
+        )
+    elif spot_name:
+        existing = db.scalars(
+            select(models.Spot).where(
+                models.Spot.venue_id == venue.id, models.Spot.name == spot_name
+            )
+        ).first()
+    if existing is None:
+        spot = models.Spot(
+            venue_id=venue.id,
+            name=spot_name,
+            slug=spot_slug or unique_slug(db, models.Spot, spot_name, venue_id=venue.id),
+            floor=row["floor"],
+            zone_landmark=row["landmark"],
+            existence_status=existence_status,
+            is_published=True,
+        )
+        spot.access_groups = access_groups
+        db.add(spot)
+        db.flush()
+        counts["spots_created"] += 1
+        return spot
+    desired_codes = sorted(group.code for group in access_groups)
+    changed = (
+        existing.name != spot_name
+        or existing.floor != row["floor"]
+        or existing.zone_landmark != row["landmark"]
+        or existing.existence_status != existence_status
+        or sorted(existing.access_codes) != desired_codes
+    )
+    if changed:
+        existing.name = spot_name
+        existing.floor = row["floor"]
+        existing.zone_landmark = row["landmark"]
+        existing.existence_status = existence_status
+        existing.access_groups = access_groups
+        existing.version += 1
+        counts["spots_updated"] += 1
+    return existing
+
+
+def _import_placement(db: Session, spot: models.Spot, row: dict, counts: dict) -> models.Placement:
+    brand_name = row.get("brand", "")
+    chair_type_name = row.get("chair_type", "")
+    operator_name = row.get("operator", "")
+    if chair_type_name and not brand_name:
+        raise ValueError("Brand wajib diisi bila tipe kursi diisi")
+    brand = get_or_create_named(db, models.Brand, brand_name) if brand_name else None
+    chair_type = _get_or_create_chair_type(db, brand, chair_type_name) if chair_type_name else None
+    operator = get_or_create_named(db, models.Operator, operator_name) if operator_name else None
+    cost_type = row.get("cost_type") or "belum_diketahui"
+    if cost_type not in COST_LABELS:
+        raise ValueError("Jenis biaya tidak dikenali")
+    payment_codes = []
+    for code in row.get("payment_methods", "").split(";"):
+        cleaned = code.strip()
+        if cleaned and cleaned not in payment_codes:
+            payment_codes.append(cleaned)
+    if any(code not in PAYMENT_LABELS for code in payment_codes):
+        raise ValueError("Metode pembayaran tidak dikenali")
+    payment_methods = ";".join(payment_codes)
+    quantity = parse_bounded_int(row["quantity"], "quantity") if row.get("quantity") else None
+    price_idr = parse_bounded_int(row["price_idr"], "price_idr") if row.get("price_idr") else None
+    duration_minutes = (
+        parse_bounded_int(row["duration_minutes"], "duration_minutes")
+        if row.get("duration_minutes")
+        else None
+    )
+    raw_effective = row.get("effective_from", "")
+    if raw_effective:
+        try:
+            effective_from = parse_date(raw_effective)
+        except ValueError as exc:
+            raise ValueError("Tanggal berlaku (effective_from) tidak valid") from exc
+    else:
+        effective_from = date.today()
+    brand_filter = (
+        models.Placement.brand_id.is_(None)
+        if brand is None
+        else models.Placement.brand_id == brand.id
+    )
+    chair_filter = (
+        models.Placement.chair_type_id.is_(None)
+        if chair_type is None
+        else models.Placement.chair_type_id == chair_type.id
+    )
+    operator_filter = (
+        models.Placement.operator_id.is_(None)
+        if operator is None
+        else models.Placement.operator_id == operator.id
+    )
+    existing = db.scalars(
+        select(models.Placement).where(
+            models.Placement.spot_id == spot.id,
+            brand_filter,
+            chair_filter,
+            operator_filter,
+            models.Placement.effective_from == effective_from,
+        )
+    ).first()
+    fields = {
+        "quantity": quantity,
+        "cost_type": cost_type,
+        "price_idr": price_idr,
+        "duration_minutes": duration_minutes,
+        "payment_methods": payment_methods,
+    }
+    if existing is not None:
+        if any(getattr(existing, key) != value for key, value in fields.items()):
+            for key, value in fields.items():
+                setattr(existing, key, value)
+            counts["placements_updated"] += 1
+        else:
+            counts["placements_unchanged"] += 1
+        return existing
+    placement = models.Placement(
+        spot_id=spot.id,
+        brand_id=brand.id if brand else None,
+        chair_type_id=chair_type.id if chair_type else None,
+        operator_id=operator.id if operator else None,
+        effective_from=effective_from,
+        is_published=True,
+        **fields,
+    )
+    db.add(placement)
+    db.flush()
+    counts["placements_created"] += 1
+    return placement
+
+
+def _import_row(db: Session, row: dict, counts: dict) -> None:
+    required = [
+        "venue_name",
+        "venue_city",
+        "venue_category",
+        "venue_lat",
+        "venue_lng",
+        "spot_name",
+        "floor",
+        "landmark",
+    ]
+    missing = [field for field in required if not row.get(field, "").strip()]
+    if missing:
+        raise ValueError("Data wajib diisi: " + ", ".join(missing))
+    validate_text_fields(
+        {
+            "name": row["venue_name"],
+            "category": row["venue_category"],
+            "address": row.get("venue_address", ""),
+            "admin_city": row["venue_city"],
+            "district": row.get("venue_district", ""),
+            "opening_hours": row.get("venue_opening_hours", ""),
+        },
+        "venue",
+    )
+    validate_text_fields(
+        {
+            "name": row["spot_name"],
+            "floor": row["floor"],
+            "zone_landmark": row["landmark"],
+            "existence_status": row.get("existence_status") or "ada",
+        },
+        "spot",
+    )
+    validate_text_fields(
+        {
+            "brand_name": row.get("brand", ""),
+            "chair_type_name": row.get("chair_type", ""),
+            "operator_name": row.get("operator", ""),
+            "cost_type": row.get("cost_type") or "belum_diketahui",
+            "payment_methods": row.get("payment_methods", ""),
+        },
+        "placement",
+    )
+    venue = _import_venue(db, row, counts)
+    spot = _import_spot(db, venue, row, counts)
+    _import_placement(db, spot, row, counts)
+
+
+def import_spots_csv(db: Session, content: bytes, actor_id: str) -> dict:
+    """Atomically upsert venues, spots, and placements from an admin CSV export."""
+    header, parsed = _parse_import_csv(content)
+    counts = {
+        "venues_created": 0,
+        "spots_created": 0,
+        "spots_updated": 0,
+        "placements_created": 0,
+        "placements_updated": 0,
+        "placements_unchanged": 0,
+    }
+    errors = []
+    for number, cells in parsed:
+        row = dict(zip(header, cells, strict=True))
+        try:
+            _import_row(db, row, counts)
+        except ValueError as exc:
+            errors.append(f"Baris {number}: {exc}")
+    if errors:
+        db.rollback()
+        raise CsvImportError(errors)
+    audit(db, actor_id, "import", None, "spots_csv_imported", counts)
+    return counts
 
 
 def active_placements(spot: models.Spot):
