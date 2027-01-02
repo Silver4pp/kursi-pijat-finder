@@ -66,6 +66,7 @@ $Createdb = Join-Path $BinDir "createdb.exe"
 $PgIsReady = Join-Path $BinDir "pg_isready.exe"
 
 $PreviousDatabaseUrl = $env:KPF_TEST_DATABASE_URL
+$PreviousPath = $env:PATH
 $ServerStarted = $false
 $ExitCode = 1
 
@@ -142,6 +143,8 @@ try {
     }
 
     $env:KPF_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:$Port/kpf"
+    # Expose pg_dump/pg_restore from the portable bundle to backup/restore tests.
+    $env:PATH = "$BinDir;$env:PATH"
     Write-Host "Running pytest against $env:KPF_TEST_DATABASE_URL..."
     Push-Location $RepoRoot
     try {
@@ -161,6 +164,9 @@ finally {
     }
     else {
         Remove-Item Env:KPF_TEST_DATABASE_URL -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $PreviousPath) {
+        $env:PATH = $PreviousPath
     }
     if ($Keep) {
         Write-Host "Temporary directory kept at $WorkDir"

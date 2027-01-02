@@ -11,7 +11,9 @@ suite is unaffected. conftest.py pins DATABASE_URL to throwaway SQLite, so the
 server under test is reached only through this separate variable.
 """
 
+import json
 import os
+import shutil
 from unittest.mock import patch
 
 import pytest
@@ -463,3 +465,80 @@ def test_admin_type_save_rejects_overflowing_text_on_postgres(pg_engine, first_b
             if brand is not None:
                 db.delete(brand)
             db.commit()
+
+
+@pytest.mark.skipif(
+    shutil.which("pg_dump") is None or shutil.which("pg_restore") is None,
+    reason="PostgreSQL client tools (pg_dump/pg_restore) are not on PATH",
+)
+def test_backup_verify_and_restore_roundtrip_on_postgres(pg_engine, first_boot, tmp_path):
+    """Real pg_dump/pg_restore roundtrip, including legacy manifest verification."""
+    from app import backup as kpf_backup
+
+    session = _session_factory(pg_engine)
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "staged-abc123.jpg").write_bytes(b"photo-bytes")
+    env = {"DATABASE_URL": POSTGRES_URL, "UPLOAD_DIR": str(uploads)}
+
+    slug = "pg-backup-roundtrip-venue"
+    with session() as db:
+        old = db.scalar(select(models.Venue).where(models.Venue.slug == slug))
+        if old is not None:
+            db.delete(old)
+            db.commit()
+        venue = models.Venue(
+            name="Gedung Backup PostgreSQL",
+            slug=slug,
+            category="mall",
+            address="Jl. Backup No. 1",
+            admin_city="Jakarta Pusat",
+            latitude=-6.2,
+            longitude=106.8,
+        )
+        db.add(venue)
+        db.commit()
+        venue_id = venue.id
+
+    try:
+        backup_dir = kpf_backup.backup(tmp_path / "backups", env)
+        manifest = json.loads((backup_dir / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["database"] == "postgresql"
+        assert (backup_dir / "database.dump").is_file()
+        assert manifest["database_sha256"]
+        assert manifest["uploads_sha256"]
+        kpf_backup.verify(backup_dir)
+
+        with session() as db:
+            venue = db.get(models.Venue, venue_id)
+            venue.name = "Diubah Setelah Backup"
+            db.commit()
+        (uploads / "staged-abc123.jpg").write_bytes(b"changed")
+
+        with pytest.raises(kpf_backup.BackupError, match="--force"):
+            kpf_backup.restore(backup_dir, env, force=False)
+
+        kpf_backup.restore(backup_dir, env, force=True)
+
+        with session() as db:
+            venue = db.get(models.Venue, venue_id)
+            assert venue is not None
+            assert venue.name == "Gedung Backup PostgreSQL"
+        assert (uploads / "staged-abc123.jpg").read_bytes() == b"photo-bytes"
+
+        legacy = tmp_path / "legacy"
+        shutil.copytree(backup_dir, legacy)
+        legacy_manifest = dict(manifest)
+        legacy_manifest.pop("database_sha256")
+        legacy_manifest.pop("uploads_sha256")
+        (legacy / "manifest.json").write_text(json.dumps(legacy_manifest), encoding="utf-8")
+        kpf_backup.verify(legacy)
+        (legacy / "database.dump").write_bytes(b"not a valid postgres dump")
+        with pytest.raises(kpf_backup.BackupError, match="pg_restore gagal"):
+            kpf_backup.verify(legacy)
+    finally:
+        with session() as db:
+            venue = db.get(models.Venue, venue_id)
+            if venue is not None:
+                db.delete(venue)
+                db.commit()
