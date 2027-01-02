@@ -9,7 +9,7 @@ Lingkup: keamanan, fitur, UI/UX (termasuk verifikasi runtime browser + Lighthous
 
 | ID | Area | Severity | Temuan | Status |
 |---|---|---|---|---|
-| S-01 | Dependency / CI | MODERATE | Pillow 13.0.0 terkena CVE-2026-137940 tanpa rilis perbaikan; step `pip_audit --strict` gagal di CI | Diperbaiki dengan ignore terdokumentasi di CI |
+| S-01 | Dependency / CI | MODERATE | Pillow 13.0.0 terkena CVE-2026-137940 tanpa rilis perbaikan; step `pip_audit --strict` gagal di CI | Diperbaiki (Pillow 13.1.0, ignore dihapus dari CI) |
 | S-02 | Keamanan header | LOW–MEDIUM | Middleware belum mengirim `Strict-Transport-Security` di production | Diperbaiki |
 | S-03 | Konfigurasi rahasia | LOW | `FLASH_SECRET` production hanya dicek tidak kosong, belum ada panjang minimal | Diperbaiki (`>= 32` karakter) |
 | S-04 | Privasi crawl | LOW | `robots.txt` belum melarang `/akun` dan `/photos` | Diperbaiki |
@@ -48,8 +48,11 @@ Lingkup: keamanan, fitur, UI/UX (termasuk verifikasi runtime browser + Lighthous
 - Bukti: tanpa flag exit 1 (`pillow 13.0.0 CVE-2026-137940`); dengan flag exit 0
   (`No known vulnerabilities found, 1 ignored`) untuk `requirements.txt` dan
   `requirements-dev.txt`.
-- Tindak lanjut: hapus ignore setelah Pillow merilis perbaikan, lalu naikkan
-  pin di `requirements*.txt`.
+- Tindak lanjut (selesai 2027-01-03, commit `de521e7`): Pillow dinaikkan ke
+  13.1.0 di `requirements.txt`/`requirements-dev.txt` dengan hash baru, dan
+  `--ignore-vuln CVE-2026-137940` dihapus dari kedua perintah `pip_audit` di
+  `.github/workflows/ci.yml`. `pip_audit --strict` kini exit 0 tanpa ignore
+  (`No known vulnerabilities found`).
 
 ### S-02 — HSTS belum dikirim di production (LOW–MEDIUM)
 
@@ -200,8 +203,9 @@ Cache-busting diperbarui untuk `app.js` (`app/templates/base.html:91`) dan
   staged pada usulan perubahan titik existing, dengan pratinjau admin dan
   publikasi foto saat usulan disetujui; lihat
   `docs/tdd/pending-photo-for-existing-spot.tdd.md`.
-- `pip_audit` tanpa ignore masih exit 1 sampai Pillow merilis perbaikan
-  CVE-2026-137940.
+- `pip_audit` tanpa ignore sempat exit 1 sampai Pillow merilis perbaikan
+  CVE-2026-137940; ditutup pada 2027-01-03 dengan Pillow 13.1.0 (commit
+  `de521e7`) dan audit kini bersih tanpa flag ignore.
 - Suite E2E Playwright ditambahkan pada 2026-12-30 untuk alur kritis usulan
   petugas + foto sampai persetujuan admin dan rating sampai persetujuan admin
   (`tests/e2e/`, job CI `e2e`); lihat
@@ -217,14 +221,14 @@ Cache-busting diperbarui untuk `app.js` (`app/templates/base.html:91`) dan
 
 ## Verifikasi akhir
 
-| Pemeriksaan | Hasil (per 2026-12-31, setelah R-6, R-9, dan guard kesiapan produksi) |
+| Pemeriksaan | Hasil (per 2027-01-03, setelah R-6, R-9, guard kesiapan produksi, Pillow 13.1.0, uji backup/restore PostgreSQL nyata, dan perluasan impor CSV) |
 |---|---|
-| `pytest --cov=app --cov-report=term-missing tests` (SQLite) | **334 passed, 8 skipped, 2 deselected**, coverage **100%** (2609 statement, 0 miss) |
-| `scripts/pg_test.ps1` (PostgreSQL 16.9 port 5433) | **342 passed, 2 deselected** |
+| `pytest --cov=app --cov-report=term-missing tests` (SQLite) | **412 passed, 11 skipped, 2 deselected**, coverage **100%** (3404 statement, 0 miss) |
+| `scripts/pg_test.ps1` (PostgreSQL 16.9 port 5433) | **423 passed, 2 deselected** |
 | `pytest -q -m e2e tests/e2e` (Playwright Chromium) | **2 passed** |
 | `ruff check .` | bersih |
-| `ruff format --check .` | 51 file terformat |
-| `pip_audit -r requirements.txt -r requirements-dev.txt --ignore-vuln CVE-2026-137940` | exit 0 (`No known vulnerabilities found, 1 ignored`) |
+| `ruff format --check .` | 68 file terformat |
+| `pip_audit -r requirements.txt -r requirements-dev.txt --strict` | exit 0 (`No known vulnerabilities found`) |
 | Smoke test `APP_ENV=production` lokal | `/health` 200; HSTS/CSP/X-Frame-Options/Referrer-Policy/Permissions-Policy terkirim; `/admin` dan `/internal` 303 ke `/masuk`; tanpa akun demo |
 | Lighthouse halaman rating | accessibility/best-practices/SEO = 1.00/1.00/1.00 |
 | Lighthouse halaman 404 | accessibility/best-practices/SEO = 1.00/1.00/1.00 |
@@ -233,9 +237,11 @@ Baseline sebelum audit: 293 passed (Phase 1), 313 passed (setelah Phase 2),
 318 passed (setelah Phase 3) pada SQLite; PostgreSQL 300 -> 320 -> 325 passed.
 Coverage tetap 100% pada setiap tahap. Angka di atas diperbarui setelah
 tindak lanjut R-6 (`docs/tdd/pending-photo-for-existing-spot.tdd.md`), R-9
-(`docs/tdd/suggest-bigram-index.tdd.md`), dan guard kesiapan produksi
+(`docs/tdd/suggest-bigram-index.tdd.md`), guard kesiapan produksi
 (`docs/tdd/cli-production-readiness-guards.tdd.md`,
-`docs/audit/2026-12-31-production-readiness.md`).
+`docs/audit/2026-12-31-production-readiness.md`), bump Pillow 13.1.0
+(`de521e7`), uji backup/restore PostgreSQL nyata (`2668956`, `b705704`), dan
+perluasan impor CSV (`1b86eb7`, `dca4c7f`).
 
 ## Commit lokal
 

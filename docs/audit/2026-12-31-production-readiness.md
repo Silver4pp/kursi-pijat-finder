@@ -61,14 +61,14 @@ autentikasi/rahasia yang terbuka.
 
 ## Verifikasi yang dijalankan
 
-| Pemeriksaan | Hasil |
+| Pemeriksaan | Hasil (diperbarui 2027-01-03) |
 |---|---|
-| `pytest -q --cov=app --cov-report=term-missing tests` (SQLite) | **334 passed, 8 skipped, 2 deselected**, coverage **100%** (2609 statement, 0 miss) |
-| `scripts/pg_test.ps1 -Python 'D:\Work\virtual\Scripts\python.exe'` | **342 passed, 2 deselected** (PostgreSQL 16.9 port 5433) |
-| `pytest -q -m e2e tests/e2e` | **2 passed** (Playwright Chromium) |
+| `pytest -q --cov=app --cov-report=term-missing tests` (SQLite) | **412 passed, 11 skipped, 2 deselected**, coverage **100%** (3404 statement, 0 miss) |
+| `scripts/pg_test.ps1 -Python 'D:\Work\virtual\Scripts\python.exe'` | **423 passed, 2 deselected** (PostgreSQL 16.9 port 5433; termasuk round-trip backup/restore nyata) |
+| `pytest -q -m e2e tests/e2e` (Playwright Chromium) | **2 passed** |
 | `ruff check .` | bersih |
-| `ruff format --check .` | 51 file terformat |
-| `pip_audit -r requirements.txt -r requirements-dev.txt --ignore-vuln CVE-2026-137940` | exit 0 (`No known vulnerabilities found, 1 ignored`) |
+| `ruff format --check .` | 68 file terformat |
+| `pip_audit -r requirements.txt -r requirements-dev.txt --strict` | exit 0 (`No known vulnerabilities found`) |
 | Smoke test `APP_ENV=production` sementara | `/health` 200 `{"status":"ok","database":"ok"}`; `/admin` dan `/internal` 303 ke `/masuk`; `/`, `/masuk`, `/robots.txt` 200; log seed menyatakan data contoh tidak dibuat |
 | Header keamanan smoke test | `Strict-Transport-Security: max-age=31536000; includeSubDomains`; CSP `default-src 'self'`; `X-Frame-Options: DENY`; `X-Content-Type-Options: nosniff`; `Referrer-Policy: same-origin`; `Permissions-Policy: geolocation=(self), camera=(), microphone=()` |
 

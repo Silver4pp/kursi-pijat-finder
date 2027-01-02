@@ -58,7 +58,9 @@ Temuan audit Phase 1 keamanan:
 - `ruff check .` → bersih; `ruff format --check .` → 41 file terformat.
 - `pip_audit` dengan `--ignore-vuln CVE-2026-137940` → exit 0 pada
   `requirements.txt` dan `requirements-dev.txt`; Pillow masih 13.0.0 dan belum
-  ada rilis perbaikan di PyPI saat audit.
+  ada rilis perbaikan di PyPI saat audit. Tindak lanjut 2027-01-03: Pillow
+  dinaikkan ke 13.1.0 dan `--ignore-vuln` dihapus dari CI (commit `de521e7`);
+  `pip_audit --strict` kini exit 0 tanpa ignore.
 - Gap: HSTS hanya digerakkan flag `IS_PRODUCTION`, belum diuji lewat HTTPS
   sungguhan di reverse proxy; `robots.txt` hanya panduan crawl, bukan kontrol
   akses.
