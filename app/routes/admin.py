@@ -631,9 +631,11 @@ async def admin_import_spots(request: Request, db: Session = Depends(get_db)):
         )
     message = (
         f"Impor selesai: {counts['venues_created']} gedung baru, "
+        f"{counts['venues_updated']} gedung diperbarui, "
         f"{counts['spots_created']} titik baru, {counts['spots_updated']} titik diperbarui, "
         f"{counts['placements_created']} penempatan baru, "
         f"{counts['placements_updated']} penempatan diperbarui, "
+        f"{counts['placements_deleted']} penempatan dihapus, "
         f"{counts['placements_unchanged']} penempatan tetap."
     )
     return redirect_with_flash("/admin/import/spots", message)

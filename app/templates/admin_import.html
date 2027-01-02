@@ -6,7 +6,7 @@
   <a class="back-link" href="/admin">Kembali ke halaman admin</a>
   <p class="eyebrow">Admin</p>
   <h1>Impor CSV titik kursi</h1>
-  <p>Unggah CSV dengan format yang sama seperti hasil ekspor admin. Impor bersifat atomik: bila ada baris yang gagal, tidak ada data yang disimpan. Gedung lama dicocokkan berdasarkan nama dan kota; titik dicocokkan berdasarkan slug (atau nama bila slug kosong); penempatan dicocokkan berdasarkan titik, merk, tipe, operator, dan tanggal berlaku.</p>
+  <p>Unggah CSV dengan format yang sama seperti hasil ekspor admin. Impor bersifat atomik: bila ada baris yang gagal, tidak ada data yang disimpan. Gedung lama dicocokkan berdasarkan nama dan kota lalu diperbarui dari kolom wajib; titik dicocokkan berdasarkan slug (atau nama bila slug kosong); penempatan dicocokkan berdasarkan titik, merk, tipe, operator, dan tanggal berlaku.</p>
 </section>
 
 {% if errors %}
@@ -20,7 +20,7 @@
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label><span>Berkas CSV (UTF-8, maksimal {{ max_bytes // (1024 * 1024) }} MB, {{ max_rows }} baris data)</span><input type="file" name="file" accept=".csv,text/csv" required></label>
   <p class="muted">Kolom wajib mengikuti ekspor admin: {{ columns|join(', ') }}.</p>
-  <p class="muted">Kolom opsional: {{ optional_columns|join(', ') }}. Isi <code>venue_address</code> untuk gedung baru; gedung yang sudah ada tidak diubah datanya.</p>
+  <p class="muted">Kolom opsional: {{ optional_columns|join(', ') }}. <code>venue_address</code> wajib untuk gedung baru dan alamat kosong mempertahankan alamat lama; <code>venue_opening_hours</code> kosong mengosongkan jam buka. <code>effective_to</code> mengatur atau mengosongkan tanggal berakhir (tidak boleh sebelum <code>effective_from</code>); kolom yang tidak ada mempertahankan nilai lama. <code>delete_placement</code> berisi <code>ya</code> menghapus penempatan yang belum mempunyai riwayat, sedangkan penempatan berriwayat harus ditutup dengan <code>effective_to</code>.</p>
   <button class="button primary" type="submit">{{ icon('pencil') }} Impor CSV</button>
 </form>
 {% endblock %}

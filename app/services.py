@@ -54,7 +54,12 @@ CSV_IMPORT_COLUMNS = [
     "payment_methods",
     "effective_from",
 ]
-CSV_IMPORT_OPTIONAL_COLUMNS = ["venue_address", "venue_opening_hours"]
+CSV_IMPORT_OPTIONAL_COLUMNS = [
+    "venue_address",
+    "venue_opening_hours",
+    "effective_to",
+    "delete_placement",
+]
 MAX_CSV_IMPORT_BYTES = 2 * 1024 * 1024
 MAX_CSV_IMPORT_ROWS = 1000
 
@@ -1144,6 +1149,20 @@ def _import_venue(db: Session, row: dict, counts: dict) -> models.Venue:
         )
     ).first()
     if venue is not None:
+        fields = {
+            "category": venue_category,
+            "district": row.get("venue_district") or None,
+            "latitude": latitude,
+            "longitude": longitude,
+        }
+        if "venue_address" in row and row["venue_address"]:
+            fields["address"] = row["venue_address"]
+        if "venue_opening_hours" in row:
+            fields["opening_hours"] = row["venue_opening_hours"] or None
+        if any(getattr(venue, key) != value for key, value in fields.items()):
+            for key, value in fields.items():
+                setattr(venue, key, value)
+            counts["venues_updated"] += 1
         return venue
     address = row.get("venue_address", "")
     if not address:
@@ -1222,7 +1241,9 @@ def _import_spot(db: Session, venue: models.Venue, row: dict, counts: dict) -> m
     return existing
 
 
-def _import_placement(db: Session, spot: models.Spot, row: dict, counts: dict) -> models.Placement:
+def _import_placement(
+    db: Session, spot: models.Spot, row: dict, counts: dict
+) -> models.Placement | None:
     brand_name = row.get("brand", "")
     chair_type_name = row.get("chair_type", "")
     operator_name = row.get("operator", "")
@@ -1257,6 +1278,18 @@ def _import_placement(db: Session, spot: models.Spot, row: dict, counts: dict) -
             raise ValueError("Tanggal berlaku (effective_from) tidak valid") from exc
     else:
         effective_from = date.today()
+    has_effective_to = "effective_to" in row
+    effective_to = None
+    if has_effective_to and row["effective_to"]:
+        try:
+            effective_to = parse_date(row["effective_to"])
+        except ValueError as exc:
+            raise ValueError("Tanggal berakhir (effective_to) tidak valid") from exc
+        if effective_to < effective_from:
+            raise ValueError("Tanggal berakhir tidak boleh sebelum tanggal mulai penempatan")
+    delete_requested = row.get("delete_placement", "")
+    if delete_requested not in {"", "ya"}:
+        raise ValueError("Kolom delete_placement hanya boleh kosong atau ya")
     brand_filter = (
         models.Placement.brand_id.is_(None)
         if brand is None
@@ -1281,6 +1314,29 @@ def _import_placement(db: Session, spot: models.Spot, row: dict, counts: dict) -
             models.Placement.effective_from == effective_from,
         )
     ).first()
+    if delete_requested == "ya":
+        if existing is None:
+            raise ValueError("Penempatan yang akan dihapus tidak ditemukan")
+        history_queries = (
+            select(func.count())
+            .select_from(models.PublicChangeEvent)
+            .where(models.PublicChangeEvent.placement_id == existing.id),
+            select(func.count())
+            .select_from(models.VerificationLog)
+            .where(models.VerificationLog.placement_id == existing.id),
+            select(func.count())
+            .select_from(models.Rating)
+            .where(models.Rating.placement_id == existing.id),
+        )
+        if any(db.scalar(query) for query in history_queries):
+            raise ValueError(
+                "Penempatan yang mempunyai riwayat tidak dapat dihapus; "
+                "gunakan effective_to untuk menutup penempatan"
+            )
+        db.delete(existing)
+        db.flush()
+        counts["placements_deleted"] += 1
+        return None
     fields = {
         "quantity": quantity,
         "cost_type": cost_type,
@@ -1288,6 +1344,8 @@ def _import_placement(db: Session, spot: models.Spot, row: dict, counts: dict) -
         "duration_minutes": duration_minutes,
         "payment_methods": payment_methods,
     }
+    if has_effective_to:
+        fields["effective_to"] = effective_to
     if existing is not None:
         if any(getattr(existing, key) != value for key, value in fields.items()):
             for key, value in fields.items():
@@ -1365,10 +1423,12 @@ def import_spots_csv(db: Session, content: bytes, actor_id: str) -> dict:
     header, parsed = _parse_import_csv(content)
     counts = {
         "venues_created": 0,
+        "venues_updated": 0,
         "spots_created": 0,
         "spots_updated": 0,
         "placements_created": 0,
         "placements_updated": 0,
+        "placements_deleted": 0,
         "placements_unchanged": 0,
     }
     errors = []
